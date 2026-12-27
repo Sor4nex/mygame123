@@ -1,0 +1,6 @@
+.godot/
+.engine/
+build/
+*.log
+RIFT-*-Windows.zip
+*.tmp

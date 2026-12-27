@@ -1,0 +1,6 @@
+RIFT face mesh derived from MakeHuman base.obj and caucasian-male-young.target.
+Source: https://github.com/makehumancommunity/makehuman/tree/master/makehuman/data
+Asset license: CC0 1.0 Universal, https://creativecommons.org/publicdomain/zero/1.0/
+Upstream terms: https://github.com/makehumancommunity/makehuman/blob/master/LICENSE.ASSETS.md
+Base mesh copyright holders at CC0 release: Data Collection AB, Joel Palmius and Jonas Hauquier.
+The modified mesh contains only the head and neck. Color and armor are authored for RIFT.

@@ -1,0 +1,10 @@
+Godot Engine v4.5.1.stable.official.f62fdbde1 - https://godotengine.org
+Vulkan 1.4.341 - Forward+ - Using Device #0: NVIDIA - NVIDIA GeForce RTX 5060 Ti
+
+DISPLAY (1920.0, 1080.0) GPU NVIDIA GeForce RTX 5060 Ti / forward_plus
+FRAMEBUFFER (1920, 1080)
+BENCH (1920, 1080) render=(1920.0, 1080.0) drawn=2955 200 approach frames=1134 avg_fps=666.6 p99_ms=2.53 worst_ms=3.46 kills=0
+BENCH (1920, 1080) render=(1920.0, 1080.0) drawn=3542 200 explosion frames=587 avg_fps=617.5 p99_ms=3.72 worst_ms=5.80 kills=152
+FRAMEBUFFER (1920, 1080)
+BENCH (1920, 1080) render=(1920.0, 1080.0) drawn=5993 500 approach frames=904 avg_fps=531.3 p99_ms=4.43 worst_ms=5.02 kills=0
+BENCH (1920, 1080) render=(1920.0, 1080.0) drawn=6520 500 explosion frames=527 avg_fps=554.7 p99_ms=5.18 worst_ms=6.24 kills=386

@@ -1,0 +1,98 @@
+extends Node
+
+# Short mono one-shots. The new layers leave extra headroom for concurrent hits.
+const RATE := 24000
+var _noise := RandomNumberGenerator.new()
+var sounds := {}
+var muted := false
+
+func setup() -> void:
+	if not sounds.is_empty():
+		return
+	_noise.seed = 725019
+	_make("wind", 0.26, 160, 0.0, 0.72, 0.19, -10)
+	_make("crack", 0.19, 174, 0.58, 0.48, 0.67, -10)
+	_make("blast", 0.43, 88, 0.7, 0.6, 0.14, -10)
+	_make("pain", 0.29, 130, 0.64, 0.38, 0.12, -9)
+	_make("land", 0.58, 76, 0.71, 0.64, 0.21, -6)
+	_make_accent("armor", 0.23, -10)
+	_make_accent("dash", 0.21, -10)
+	_make_accent("vortex", 0.36, -9)
+
+func _make(key: String, duration: float, base: float, body: float, hiss: float, cutoff: float, db: float) -> void:
+	var buffer := PackedByteArray()
+	var n := int(RATE * duration)
+	buffer.resize(n * 2)
+	var smooth_noise := 0.0
+	var phase := 0.0
+	for i in n:
+		var t := float(i) / n
+		var env := exp(-5.4 * t) * minf(1, t * 280.0)
+		if key == "wind":
+			env = pow(sin(PI * pow(t, 0.78)), 2.8)
+		var noise := _noise.randf_range(-1.0, 1.0)
+		smooth_noise += (noise - smooth_noise) * cutoff
+		phase += TAU * base * (0.54 + 1.65 * exp(-10.0 * t)) / RATE
+		var value := body * sin(phase) + hiss * smooth_noise
+		if key == "crack":
+			value += sin(phase * 9.75) * 0.19 + noise * exp(-t * 44.0)
+		buffer.encode_s16(i * 2, int(clampf(env * value, -1, 1) * 31500))
+	_store(key, buffer, db, 3)
+
+func _make_accent(key: String, duration: float, db: float) -> void:
+	var buffer := PackedByteArray()
+	var count := roundi(RATE * duration)
+	buffer.resize(count * 2)
+	var low_noise := 0.0
+	var high_noise := 0.0
+	var phase := 0.0
+	var bass_phase := 0.0
+	for i in count:
+		var seconds := float(i) / RATE
+		var progress := seconds / duration
+		var noise := _noise.randf_range(-1.0, 1.0)
+		low_noise = lerpf(low_noise, noise, 0.075)
+		high_noise = lerpf(high_noise, noise, 0.5)
+		var air := high_noise - low_noise
+		var value := 0.0
+		match key:
+			"armor":
+				var ring := sin(TAU * 593.0 * seconds) * 0.48 * exp(-seconds * 23.0)
+				ring += sin(TAU * 1147.0 * seconds) * 0.29 * exp(-seconds * 36.0)
+				ring += sin(TAU * 1961.0 * seconds) * 0.20 * exp(-seconds * 61.0)
+				value = ring + (noise - low_noise) * 0.62 * exp(-seconds * 225.0)
+			"dash":
+				var sweep := exp(-seconds * 22.0) * (1.0 - exp(-seconds * 180.0))
+				phase += TAU * (155.0 + 740.0 * exp(-seconds * 29.0)) / RATE
+				value = (air * 1.37 + sin(phase) * 0.24) * sweep
+			"vortex":
+				var whirl := pow(sin(PI * pow(progress, 0.70)), 1.8)
+				var orbit := 0.74 + 0.26 * cos(TAU * progress * 2.6)
+				phase += TAU * lerpf(690.0, 260.0, progress) / RATE
+				var impact_time := maxf(0.0, seconds - 0.033)
+				bass_phase += TAU * (54.0 + 59.0 * exp(-impact_time * 39.0)) / RATE
+				var thump := sin(bass_phase) * exp(-impact_time * 17.0)
+				thump *= smoothstep(0.033, 0.050, seconds)
+				value = (air * 0.86 * orbit + sin(phase) * 0.18) * whirl + thump * 0.61
+		var envelope := smoothstep(0.0, 0.0014, seconds) * (1.0 - smoothstep(0.79, 1.0, progress))
+		var soft_peak := value / (1.0 + 0.36 * absf(value))
+		buffer.encode_s16(i * 2, int(soft_peak * envelope * 29000.0))
+	_store(key, buffer, db, 1)
+
+func _store(key: String, buffer: PackedByteArray, db: float, polyphony: int) -> void:
+	var sample := AudioStreamWAV.new()
+	sample.format = AudioStreamWAV.FORMAT_16_BITS
+	sample.mix_rate = RATE
+	sample.data = buffer
+	var voice := AudioStreamPlayer.new()
+	voice.stream = sample
+	voice.volume_db = db
+	voice.max_polyphony = polyphony
+	add_child(voice)
+	sounds[key] = voice
+
+func play(key: String, pitch: float = 1.0) -> void:
+	if not muted:
+		var voice: AudioStreamPlayer = sounds[key]
+		voice.pitch_scale = pitch * randf_range(0.94, 1.07)
+		voice.play()
