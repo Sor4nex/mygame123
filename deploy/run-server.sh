@@ -3,15 +3,16 @@ set -euo pipefail
 
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 port="${RIFT_PORT:-7777}"
-count="${RIFT_ENEMIES:-200}"
+count="${RIFT_ENEMIES:-}"
 if [[ ! "$port" =~ ^[1-9][0-9]{0,4}$ ]] || (( port > 65535 )); then
     echo "RIFT_PORT must be a UDP port from 1 to 65535." >&2
     exit 2
 fi
 args=()
 case "$count" in
-    200) ;;
-    500) args+=(--500) ;;
+    '') ;;
+    200) args+=(--sandbox) ;;
+    500) args+=(--sandbox --500) ;;
     *) echo "RIFT_ENEMIES must be 200 or 500." >&2; exit 2 ;;
 esac
 
