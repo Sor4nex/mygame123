@@ -129,14 +129,15 @@ func _test_swing_and_turning() -> void:
 		grip_ok = _grip_follows_hand() and grip_ok
 		moved = moved or not _rig.get_bone_global_pose(_right_grip).is_equal_approx(start_pose)
 		facing_ok = facing_ok and -_hero.global_basis.z.dot(Vector3.RIGHT) > 0.999
-		# The visible katana tip must be the point the simulation sweeps against enemies.
+		# The visible katana tip follows the baked clip after the skipped wind-up.
+		var visual: float = phase if _hero.classic else _hero.swing_phase(phase)
 		var tip := _weapon.to_global(Sword.point(1.0, _hero.reach_scale))
 		var offset: Vector3 = _hero.to_local(tip)
-		var expected: Vector3 = Motion.sample(0, phase) * Sword.point(1.0, _hero.reach_scale)
+		var expected: Vector3 = Motion.sample(0, visual) * Sword.point(1.0, _hero.reach_scale)
 		var error := offset.distance_to(expected)
 		_worst_radius_error = maxf(error, _worst_radius_error)
 		arc_ok = arc_ok and error < TOLERANCE
-		if phase >= Motion.FIRST[0] / float(Motion.STEPS) and phase <= Motion.LAST[0] / float(Motion.STEPS):
+		if visual >= Motion.FIRST[0] / float(Motion.STEPS) and visual <= Motion.LAST[0] / float(Motion.STEPS):
 			sweep_reach = maxf(sweep_reach, Vector2(offset.x, offset.z).length())
 			left = left or offset.x < -T.REACH * 0.5
 			right = right or offset.x > T.REACH * 0.5
@@ -176,7 +177,8 @@ func _test_ranger() -> void:
 		for i in 13:
 			var phase := i / 12.0
 			_hero.pose(STEP, false, false, phase, false, false)
-			var baked: Transform3D = Motion.sample(index, phase)
+			var visual: float = _hero.swing_phase(phase)
+			var baked: Transform3D = Motion.sample(index, visual)
 			var tip: Vector3 = _hero._katana.to_global(Sword.point(1.0, _hero.reach_scale))
 			var expected: Vector3 = _hero.to_global(baked * Sword.point(1.0, _hero.reach_scale))
 			ok = ok and tip.distance_to(expected) < TOLERANCE

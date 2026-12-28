@@ -100,10 +100,11 @@ func _reticle() -> void:
 			var end: Vector3 = origin + Vector3(cos(b),0,sin(b)) * T.SLAM_RADIUS * g.combat.reach_scale
 			draw_line(rig.unproject_position(Land.surface(start)), rig.unproject_position(Land.surface(end)), Color(GOLD,0.72), 2.0, true)
 		return
-	var reach: float = 1.0 + 0.5 * (g.combat.reach_scale - 1.0)
-	var tip := rig.unproject_position(origin + dir * 2.86 * reach)
-	var left := rig.unproject_position(origin + dir * 2.32 * reach - side * 0.27 * reach)
-	var right := rig.unproject_position(origin + dir * 2.32 * reach + side * 0.27 * reach)
+	var reach: float = g.combat.reach_scale
+	var radius: float = T.SWING_RADIUS * reach
+	var tip := rig.unproject_position(origin + dir * radius)
+	var left := rig.unproject_position(origin + dir * radius * 0.81 - side * 0.27 * reach)
+	var right := rig.unproject_position(origin + dir * radius * 0.81 + side * 0.27 * reach)
 	var arrow := PackedVector2Array([left, tip, right])
 	draw_polyline(arrow, INK, 8, true)
 	draw_polyline(arrow, color, 4, true)

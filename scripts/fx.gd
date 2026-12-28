@@ -397,6 +397,17 @@ func wound(pos: Vector3, dir: Vector3, reverse := false) -> void:
 			randf_range(0.09, 0.16), randf_range(0.022, 0.035))
 
 
+func slash(pos: Vector3, dir: Vector3, radius: float, hot := false) -> void:
+	if radius <= 0.0:
+		return
+	var origin := to_local(Land.surface(pos)) + Vector3.UP * 0.98
+	var forward := _flat_direction(dir)
+	var yaw := atan2(-forward.x, -forward.z)
+	var accent := GOLD if hot else TURQUOISE
+	_add_pulse(_blades, origin, radius * 0.52, radius * 1.02, 0.16, accent, yaw, 1.0, 4.0)
+	_add_pulse(_blades, origin + Vector3.UP * 0.08, radius * 0.42, radius * 0.92, 0.13, ICE, yaw, 0.72, 5.6)
+
+
 func dash(pos: Vector3, dir: Vector3, distance: float) -> void:
 	if distance <= 0.0:
 		return

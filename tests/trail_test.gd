@@ -30,7 +30,7 @@ func _test_combo_arcs() -> void:
 		_hero.combo = index
 		_hero.reach_scale = 1.3
 		# The trail is recorded during the active blade frames FIRST..LAST of each baked move.
-		for phase in [0.36, 0.52, 0.7]:
+		for phase in [0.2, 0.4, 0.6]:
 			_hero.pose(STEP, false, false, phase, false, false)
 			_check(_head().distance_to(_hero._weapon.to_global(Motion.Sword.point(1.0, _hero.reach_scale))) < 0.001,
 				"combo %d trail reaches visible blade tip at phase %.2f" % [index, phase])
@@ -44,17 +44,17 @@ func _test_combo_arcs() -> void:
 func _test_network_phases() -> void:
 	_hero.pose(0.0, false, false, -1.0, false, false)
 	_hero.combo = 0
-	_hero.pose(STEP, false, false, 0.32, false, false)
+	_hero.pose(STEP, false, false, 0.08, false, false)
 	for repeat in 2:
-		_hero.pose(STEP, false, false, 0.32, false, false)
-	_hero.pose(STEP, false, false, 0.57, false, false)
+		_hero.pose(STEP, false, false, 0.08, false, false)
+	_hero.pose(STEP, false, false, 0.33, false, false)
 	var count: int = _hero._trail_points.size()
 	var timestamp: float = _hero._trail_points[-1].time
 	_check(count >= 8, "20 Hz snapshot fills the intervening arc")
 	var first_tip: Vector3 = _hero._trail_points[0].tip
 	for repeat in 2:
 		_hero.position.x += 0.06
-		_hero.pose(STEP, false, false, 0.57, false, false)
+		_hero.pose(STEP, false, false, 0.33, false, false)
 	_check(count == _hero._trail_points.size() and timestamp == _hero._trail_points[-1].time,
 		"repeated snapshot phases neither add triangles nor refresh their timestamp")
 	_check(first_tip.is_equal_approx(_hero._trail_points[0].tip)

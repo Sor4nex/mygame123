@@ -258,6 +258,9 @@ func _finisher_wave(at: Vector3, dir: Vector3, inner: float, outer: float) -> vo
 func _swung(power: bool) -> void:
 	var pitch: float = 0.82 if power else [1.0, 1.13, 0.86][combat.combo]
 	audio.play("wind", pitch)
+	if fx:
+		fx.slash(Land.surface(ground) + Vector3.UP * height, combat.facing,
+			T.SWING_RADIUS * combat.reach_scale, power or combat.combo == 2)
 	_net_effect(10, ground, aim, pitch)
 
 func _absorbed(target: Node3D) -> void:
@@ -277,13 +280,15 @@ func _contact(id: int, lethal: bool) -> void:
 	if combat.swing < 0:
 		return
 	var tangent := combat.facing.cross(Vector3.UP) * (-1.0 if _reverse_cut() else 1.0)
-	var strength := 0.076 if lethal else 0.061
+	var strength := 0.095 if lethal else 0.072
 	if combat.combo == 2 or combat.charged:
-		strength *= 1.38
+		strength *= 1.35
 	if not is_guest_actor and not net.dedicated:
 		rig.kick(tangent, strength)
+		if lethal:
+			rig.shake = maxf(rig.shake, 0.035)
 	if net.mode == "offline":
-		hit_pause = 0.033 if lethal else 0.016
+		hit_pause = (0.036 if lethal else 0.020) * (1.25 if combat.combo == 2 or combat.charged else 1.0)
 	_net_effect(9, ground, tangent, strength)
 
 func _wave(at: Vector3, dir: Vector3) -> void:
@@ -309,7 +314,7 @@ func _killed(at: Vector3, dir: Vector3, power: bool, id: int, heavy: bool) -> vo
 	pop = 0.55
 	if crack_cd <= 0:
 		crack_cd = 0.094
-		audio.play("crack")
+		audio.play("crack", 0.9 if combat.combo == 2 or combat.charged else 1.0)
 
 func _exploded(at: Vector3, radius: float, generation: int) -> void:
 	fx.explosion(at, radius, generation)
@@ -413,8 +418,8 @@ func _input(event: InputEvent) -> void:
 				MOUSE_BUTTON_WHEEL_DOWN:
 					rig.distance = minf(31, rig.distance + 1.3)
 				MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT:
-					if combat.swing < 0:
-						aim = rig.direction(ground, event.position, aim)
+					# Aim at the clicked point even during a swing so buffered clicks keep their direction.
+					aim = rig.direction(ground, event.position, aim)
 					_dispatch_action(2 if event.button_index == MOUSE_BUTTON_RIGHT else 1)
 	if event is InputEventMouseMotion and rig.rotating:
 		rig.drag(event.relative)
@@ -550,6 +555,8 @@ func _step_actor(dt: float, move: Vector3) -> bool:
 	var guarded := dash_step > 0.0 and dash_elapsed < T.DASH_GUARD
 	dash_age += dash_step
 	dash -= dash_step
+	if dash < 0.00001:
+		dash = 0.0
 	if dash_step > 0.0:
 		var before := ground
 		_move_hero(dash_dir * dash_step * _dash_speed_at(dash_elapsed + dash_step * 0.5))
@@ -572,7 +579,7 @@ func _step_actor(dt: float, move: Vector3) -> bool:
 	if not _queued_aim.is_zero_approx() and combat.cooldown <= 0.0 and not jumping:
 		combat.strike(ground, _queued_aim, _queued_power)
 		_queued_aim = Vector3.ZERO
-	return height < 0.55 and not guarded and impact <= 0
+	return height < 0.55 and not guarded and not diving and impact <= 0
 
 func _apply_damage(damage: int) -> void:
 	if damage > 0:

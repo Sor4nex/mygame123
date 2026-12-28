@@ -179,6 +179,13 @@ func _apply_move(move: int, phase: float) -> void:
 	for id in _clavicles:
 		_skeleton.set_bone_pose(id,_clavicles[id])
 
+# The hit already happened at click time; skip the baked wind-up frames so the
+# visible slash starts at the active part of the arc.
+func swing_phase(swing: float) -> float:
+	var move := style * 3 + combo
+	var start := float(maxi(Motion.FIRST[move] - 4, 0)) / Motion.STEPS
+	return lerpf(start, 1.0, clampf(swing, 0.0, 1.0))
+
 func _katana_pose(dt: float, moving: bool, airborne: bool, swing: float, slam: bool, spin: float, dashing: bool, stride: Vector3) -> void:
 	if not _overrides.is_empty():
 		for j in _bones.size():
@@ -194,11 +201,11 @@ func _katana_pose(dt: float, moving: bool, airborne: bool, swing: float, slam: b
 		# Baked air and landing slam frames; the katana keeps the exact authored pose.
 		_apply_move(4 if airborne else 5, 62.0 / Motion.STEPS)
 	elif spin >= 0 or swing >= 0:
-		_apply_move(Motion.SPIN if spin>=0 else style*3+combo,spin if spin>=0 else swing)
+		_apply_move(Motion.SPIN if spin >= 0 else style * 3 + combo, spin if spin >= 0 else swing_phase(swing))
 		if dashing and not stride.is_zero_approx():
 			# Keep the surge readable on top of the baked attack pose (visuals only).
 			ranger._lean_dash(stride.normalized(), true, clampf(ranger._dash / T.DASH_TIME, 0.0, 1.0))
-			ranger.cloth.set_shader_parameter("wind", 1.0)
+			ranger.cloth.set_shader_parameter("wind", ranger._flow)
 	elif not (moving or airborne or dashing or ranger._land>0):
 		_apply_move(0,0)
 	else:
@@ -317,7 +324,7 @@ func pose(dt: float, moving: bool, airborne: bool, swing: float, empowered: bool
 	var tip := from + (Vector3(0.90, 0.69, -1.51) if classic else Vector3(0.97, 0.35, -1.50))
 	var spinning := spin >= 0.0
 	var cutting := spinning or (swing >= 0.0 and not slam)
-	var phase := spin if spinning else swing
+	var phase := spin if spinning else (swing if classic or swing < 0.0 else swing_phase(swing))
 	if cutting:
 		tip = _trail_tip(phase, spinning)
 	elif slam:

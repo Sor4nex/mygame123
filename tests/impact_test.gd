@@ -29,7 +29,7 @@ func _run() -> void:
 	_check(game.combat.total == 3 and game.progress.xp == 3 and game.horde.health[3] == 105,
 		"Solo XP is immediate and excludes damaged armor")
 	_check(fx._souls.size() == 6 and fx._blood.count > 0 and fx._gibs.count > 0, "One pair of souls per kill and physical debris")
-	_check(is_equal_approx(game.rig._kick.length(), 0.076), "A crowd hit triggers just one directional kick")
+	_check(is_equal_approx(game.rig._kick.length(), 0.095), "A crowd hit triggers just one directional kick")
 	for tick in 58:
 		game.hero.position += Vector3.RIGHT * 0.09
 		fx.step(DT)

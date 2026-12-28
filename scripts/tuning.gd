@@ -20,15 +20,14 @@ const SPEED := 8.6
 const MOVE_ACCEL := 86.0
 const MOVE_BRAKE := 74.0
 const HP := 100
-# Рывок: около секунды читаемого движения с плавным затуханием скорости
-# и коротким окном защиты в начале.
-const DASH_SPEED := 20.0
+# Рывок: короткий, но читаемый; скорость плавно затухает, в начале короткая защита.
+const DASH_SPEED := 18.0
 const DASH_END_SPEED := 6.0
-const DASH_TIME := 0.95
-const DASH_CD := 1.55
+const DASH_TIME := 0.50
+const DASH_CD := 0.80
 const DASH_CARRY_SPEED := 6.0
 const DASH_CARRY_BRAKE := 70.0
-const DASH_GUARD := 0.24
+const DASH_GUARD := 0.26
 const JUMP_SPEED := 10.6
 const GRAVITY := 27.0
 const JUMP_CD := 1.05
@@ -44,6 +43,9 @@ const RING_CD := 3.3
 const ANGLE := 170.0
 const REACH := 1.42
 const STRETCH := 1.4
+# Мгновенный взмах: широкий конус перед героем по направлению курсора.
+const SWING_RADIUS := 2.86
+const SWING_ARC := 100.0
 const SWING_TIME := 0.32
 const SWING_CD := 0.32
 const INPUT_BUFFER := 0.085

@@ -104,8 +104,11 @@ func pose(dt: float, moving: bool, airborne: bool, swing: float, slam: bool,
 	elif airborne:
 		_sample("Leap", 0.08 + 0.28 * clampf(_air / 0.78, 0.0, 1.0))
 	elif dashing:
-		# Stretch the lunge clip across the whole measured dash so it reads clearly.
-		_sample("Sword_Dash", dash_clip_phase(_dash, T.DASH_TIME))
+		# Blend into the lunge clip and play it smoothly across the whole dash.
+		if player.current_animation != "Sword_Dash":
+			player.play("Sword_Dash", 0.06)
+			player.advance(0.0)
+		player.seek(player.current_animation_length * dash_clip_phase(_dash, T.DASH_TIME), true)
 	elif recovery > 0.0:
 		_sample(CUTS[combo], END[combo] + (1.0 - recovery / 0.095) * 0.045)
 	elif _land > 0.0 and not moving:
@@ -212,9 +215,7 @@ func _move_cape() -> void:
 
 static func dash_clip_phase(elapsed: float, total: float) -> float:
 	var p := clampf(elapsed / maxf(total, 0.001), 0.0, 1.0)
-	if p < 0.22:
-		return lerpf(0.02, 0.24, 1.0 - pow(1.0 - p / 0.22, 2.0))
-	return lerpf(0.24, 0.64, (p - 0.22) / 0.78)
+	return lerpf(0.10, 0.42, p * p * (3.0 - 2.0 * p))
 
 func _lean_dash(direction: Vector3, attacking: bool, progress := -1.0) -> void:
 	# The imported mesh faces +Z, while the actor looks down -Z.
@@ -223,7 +224,7 @@ func _lean_dash(direction: Vector3, attacking: bool, progress := -1.0) -> void:
 	var upright := (rig.get_bone_global_pose(_neck).origin - hips).normalized()
 	var angle_deg := 24.0 if attacking else 38.0
 	if progress >= 0.0:
-		angle_deg = lerpf(42.0, 13.0, smoothstep(0.0, 1.0, progress)) * (0.72 if attacking else 1.0)
+		angle_deg = lerpf(42.0, 6.0, smoothstep(0.0, 1.0, progress)) * (0.72 if attacking else 1.0)
 	var angle := deg_to_rad(angle_deg)
 	var desired := Vector3.UP * cos(angle) + travel * sin(angle)
 	var bend := Basis(Quaternion(upright, desired))

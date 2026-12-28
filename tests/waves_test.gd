@@ -89,8 +89,8 @@ func exercise() -> void:
 	game.reset()
 	for i in horde.positions.size():
 		horde.set_pose(i,Vector3.BACK*20)
-	# 2.43 m is past the base blade (2.38 m) and inside the +10% reach (2.47 m).
-	horde.set_pose(0,Vector3.FORWARD*2.43)
+	# 3.35 m is past the base cone (2.86 + 0.33 body) and inside the +10% reach.
+	horde.set_pose(0,Vector3.FORWARD*3.35)
 	horde.set_pose(5,Vector3.FORWARD*2.3)
 	horde.health[5] = T.HEAVY_HP
 	game.progress.ranks[Progress.REACH] = 1

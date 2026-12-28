@@ -13,28 +13,28 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	_moving_blade()
+	_instant_cone()
 	_crossing_wave()
 	quit(0 if _failures == 0 else 1)
 
 
-func _moving_blade() -> void:
+func _cone_at(pos: Vector3, reach: float, direction := Vector3.FORWARD) -> bool:
 	var enemy := _enemy()
 	var combat := Combat.new()
 	combat.crowd = enemy
-	var dash_step := T.DASH_SPEED * DT
-	# Halfway through the sweep the blade still passes left of the target and the
-	# hero's dash step carries the origin right across it. The baked blade reaches
-	# this spot (frames 51-55) only because the origin moves within the tick; with a
-	# stationary origin it stays 0.2 m clear. The target is on the unswept side at frame start.
-	enemy.set_pose(0, Vector3(1.0, 0.0, -0.9))
-	combat.strike(Vector3.ZERO, Vector3.FORWARD, false)
-	for frame in roundi(T.SWING_TIME * 0.5 / DT):
-		combat.step(DT, Vector3.ZERO)
-	_check(enemy.alive[0] == 1, "blade target untouched before the dash step")
-	combat.step(DT, Vector3.RIGHT * dash_step)
-	_check(enemy.alive[0] == 0, "moving blade hits a target crossed between frames")
+	combat.reach_scale = reach
+	enemy.set_pose(0, pos)
+	combat.strike(Vector3.ZERO, direction, false)
+	var hit := enemy.alive[0] == 0
 	enemy.free()
+	return hit
+
+func _instant_cone() -> void:
+	# The click resolves immediately in a 100 degree cone even without any physics step.
+	_check(_cone_at(Vector3.FORWARD * 2.5, 1.0), "cone hits the same tick as the click")
+	_check(not _cone_at(Vector3.BACK * 2.5, 2.0), "target behind the hero stays unhurt")
+	_check(_cone_at(Vector3.FORWARD * 5.0, 2.0), "cone radius scales with reach")
+	_check(not _cone_at(Vector3.FORWARD * 5.0, 1.0), "base cone does not reach 5 m")
 
 
 func _crossing_wave() -> void:
@@ -48,15 +48,11 @@ func _crossing_wave() -> void:
 	var launches: Array[Vector3] = []
 	combat.launched.connect(func(origin: Vector3, _dir: Vector3) -> void: launches.append(origin))
 	combat.strike(Vector3.ZERO, heading, true)
-	for frame in 20:
-		combat.step(DT, Vector3.ZERO)
-		if not launches.is_empty():
-			break
-	_check(launches.size() == 1, "charged strike launched a single wave")
+	_check(launches.size() == 1, "charged strike launches its single wave immediately")
 	for frame in expansion_frames:
 		combat.step(DT, Vector3.ZERO)
 	_check(enemy.alive[0] == 1, "wave target untouched just outside the front")
-	# The 0.31 m inward move crosses the expanding front in one physics frame.
+	# The 0.25 m inward move crosses the expanding front in one physics frame.
 	enemy.set_pose(0, heading * (previous_front - 0.25))
 	combat.step(DT, Vector3.ZERO)
 	_check(enemy.alive[0] == 0, "wave hits a target crossing its front between frames")

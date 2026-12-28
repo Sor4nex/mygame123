@@ -73,9 +73,9 @@ func _camera_and_buttons() -> void:
 	frames(25)
 	check(game.horde.alive[0] == 0 and game.horde.alive[1] == 1, "hit follows camera-relative cursor")
 	mouse(MOUSE_BUTTON_RIGHT, cursor)
-	# The whirlwind is a real blade sweep over SPIN_TIME, so the target behind falls mid-spin.
+	check(game.horde.alive[1] == 0, "right button whirlwind hits behind on the click tick")
 	frames(14)
-	check(game.spin > 0 and game.combat.ring_cd > 0 and game.horde.alive[1] == 0, "right button spin")
+	check(game.spin > 0 and game.combat.ring_cd > 0, "right button spin plays its animation")
 	press(KEY_F1)
 	press(KEY_F2)
 	check(game.empowered and game.horde.living == 500, "F1 and F2")
@@ -142,13 +142,13 @@ func _dash() -> void:
 	frames(9)
 	var expected: Vector3 = Vector3.RIGHT * game._dash_travel(9.0 * STEP)
 	check(game.ground.distance_to(expected) < 0.001
-		and game.ground.length() > 2.0 * T.SPEED * 9.0 * STEP, "dash accelerates travel along locked aim")
+		and game.ground.length() > 1.5 * T.SPEED * 9.0 * STEP, "dash accelerates travel along locked aim")
 	game.simulate(STEP, Vector3.FORWARD)
 	check(is_zero_approx(game.ground.z) and game.dash > 0.0, "steering is locked during the measured dash")
 	frames(ceili(T.DASH_TIME / STEP) - 10)
 	var full: float = game._dash_travel(T.DASH_TIME)
 	check(game.ground.distance_to(Vector3.RIGHT * full) < 0.001
-		and is_zero_approx(game.dash), "dash travels its full distance for about a second")
+		and is_zero_approx(game.dash), "dash travels its full distance for about half a second")
 	game.simulate(STEP, Vector3.FORWARD)
 	check(game.ground.x > full and game.ground.z < 0.0,
 		"steering and carry begin in the frame that ends the dash")

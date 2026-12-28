@@ -1,6 +1,5 @@
 extends RefCounted
 
-const Motion := preload("res://scripts/katana_motion.gd")
 const Land := preload("res://scripts/terrain.gd")
 
 # Simulation has no dependency on the camera, audio, particles or input.
@@ -39,7 +38,6 @@ var _scores := {}
 # One direct hit (blade and wave share it) plus at most one hit per blast generation.
 var _hits := {}
 var _time := 0.0
-var _sent := false
 var combo := 0
 var _expires := -1.0
 var _previous := PackedVector3Array()
@@ -70,8 +68,28 @@ func strike(at: Vector3, direction: Vector3, power: bool) -> bool:
 	charged = power
 	swing = 0.0
 	cooldown = T.SWING_CD
-	_sent = false
+	# The swing lands immediately in a wide cone toward the clicked direction.
+	_previous = crowd.positions.duplicate()
 	swung.emit(power)
+	_cone(at, facing, serial, 0 if power else -1,
+		T.POWER_DAMAGE if power else T.SWORD_DAMAGE,
+		T.POWER_PUSH if power else T.SWORD_PUSH,
+		T.SWING_RADIUS * reach_scale)
+	var finisher := combo == 2 and (finisher_rank > 0 or wave_explodes)
+	if power or finisher:
+		var inner := T.REACH * reach_scale
+		var outer := T.WAVE_RADIUS
+		if not power:
+			# The wave leaves from the cone edge and carries further out.
+			inner = T.SWING_RADIUS * reach_scale / T.STRETCH
+			var rank := maxi(finisher_rank, 1)
+			outer = inner * (1.55 + 0.16 * (rank - 1))
+		_waves.append({"pos": at, "dir": facing, "t": _time, "id": serial,
+			"inner": inner, "outer": outer, "charged": power, "explode": power or wave_explodes})
+		if power:
+			launched.emit(at, facing)
+		else:
+			finisher_wave.emit(at, facing, inner, outer)
 	return true
 
 func circle(at: Vector3, slam: bool, look := Vector3.FORWARD) -> bool:
@@ -91,8 +109,9 @@ func circle(at: Vector3, slam: bool, look := Vector3.FORWARD) -> bool:
 	var radius := (T.SLAM_RADIUS if slam else T.RING_RADIUS) * reach_scale
 	_expires = -1.0
 	radial.emit(at, radius, slam)
-	if slam:
-		_area(at, radius, serial, -1, T.SLAM_DAMAGE, T.SLAM_PUSH, true)
+	# Both slam and whirlwind resolve instantly; the spin is only the follow-up visual.
+	_area(at, radius, serial, -1, T.SLAM_DAMAGE if slam else T.RING_DAMAGE,
+		T.SLAM_PUSH if slam else T.RING_PUSH, slam)
 	return true
 
 func step(dt: float, attacker: Vector3 = _origin) -> void:
@@ -100,25 +119,8 @@ func step(dt: float, attacker: Vector3 = _origin) -> void:
 	cooldown = maxf(0.0, cooldown - dt)
 	ring_cd = maxf(0.0, ring_cd - dt)
 	if swing >= 0.0:
-		var start := _origin
 		_origin = attacker
-		var before := swing
 		swing = minf(1.0, swing + dt / (T.SPIN_TIME if spinning else T.SWING_TIME))
-		_blade(start, before, swing)
-		var finisher := combo == 2 and (finisher_rank > 0 or wave_explodes)
-		if not spinning and (charged or finisher) and not _sent and swing >= 0.5:
-			_sent = true
-			var inner := T.REACH * reach_scale
-			var outer := T.WAVE_RADIUS
-			if not charged:
-				var rank := maxi(finisher_rank, 1)
-				outer = inner * (1.55 + 0.16 * (rank - 1))
-			_waves.append({"pos": _origin, "dir": facing, "t": _time, "id": serial,
-				"inner": inner, "outer": outer, "charged": charged, "explode": charged or wave_explodes})
-			if charged:
-				launched.emit(_origin, facing)
-			else:
-				finisher_wave.emit(_origin, facing, inner, outer)
 		if swing >= 1.0:
 			swing = -1.0
 			spinning = false
@@ -130,7 +132,7 @@ func step(dt: float, attacker: Vector3 = _origin) -> void:
 		_wave(wave.pos, wave.dir, previous_radius, distance, wave.id, wave.charged, wave.explode)
 		if elapsed >= T.WAVE_TIME:
 			_waves.remove_at(j)
-	if swing >= 0 or not _waves.is_empty():
+	if not _waves.is_empty():
 		_previous = crowd.positions.duplicate()
 	for j in range(_blasts.size() - 1, -1, -1):
 		var blast := _blasts[j]
@@ -139,39 +141,24 @@ func step(dt: float, attacker: Vector3 = _origin) -> void:
 			exploded.emit(blast.pos, T.BLAST_RADIUS, blast.gen)
 			_area(blast.pos, T.BLAST_RADIUS, blast.id, blast.gen, T.BLAST_DAMAGE, T.BLAST_PUSH)
 
-# The renderer uses the same local transforms and phase. Sample intervening
-# poses, including the actor's dash and each zombie's motion within this tick.
-func _blade(start: Vector3, low: float, high: float) -> void:
-	var move := Motion.SPIN if spinning else style*3+combo
-	var first := maxi(Motion.FIRST[move],ceili(low*Motion.STEPS))
-	var last_frame := mini(Motion.LAST[move],floori(high*Motion.STEPS))
-	if first > last_frame:
-		return
-	var clip := Motion.frames(move)
-	var rotation := Basis.looking_at(facing,Vector3.UP)
-	var max_range := 3.0+Motion.Sword.LENGTH*reach_scale+start.distance_to(_origin)
+# Instant melee area: a ~100 degree cone toward the clicked direction. Enemies
+# are hit once per attack regardless of their height; walls still block the path.
+func _cone(at: Vector3, dir: Vector3, id: int, gen: int, damage: int, push: float, radius: float) -> void:
+	var edge := cos(deg_to_rad(T.SWING_ARC * 0.5))
 	for i in crowd.positions.size():
-		if crowd.alive[i]==0 or _hits[serial].has(i):
+		if crowd.alive[i] == 0:
 			continue
-		var point: Vector3 = crowd.positions[i]
-		var old := point if low==0 or i>=_previous.size() else _previous[i]
-		if point.distance_squared_to(_origin)>max_range*max_range and old.distance_squared_to(start)>max_range*max_range:
+		var offset: Vector3 = crowd.positions[i] - at
+		offset.y = 0.0
+		var dist := offset.length()
+		var body := 0.38 if crowd.heavy[i] != 0 else 0.33
+		if dist > radius + body:
 			continue
-		var armored: bool = crowd.heavy[i]!=0
-		var height := (2.07 if armored else 1.74)*(0.88+float(i%13)*0.019)
-		for frame in range(first,last_frame+1):
-			var t := inverse_lerp(low,high,float(frame)/Motion.STEPS)
-			var at := start.lerp(_origin,t)
-			var enemy := old.lerp(point,t)
-			var blade: Transform3D = Transform3D(rotation,Land.surface(at))*clip[frame][0]
-			if not Motion.touches(blade,Land.surface(enemy),height,0.38 if armored else 0.33,reach_scale):
-				continue
-			if not _clear_path(at,enemy):
-				continue
-			var damage := T.RING_DAMAGE if spinning else (T.POWER_DAMAGE if charged else T.SWORD_DAMAGE)
-			var push := T.RING_PUSH if spinning else (T.POWER_PUSH if charged else T.SWORD_PUSH)
-			_hit(i,enemy-at,serial,0 if charged else -1,damage,push)
-			break
+		if dist > 0.0001 and dir.dot(offset / dist) < edge - 0.0001:
+			continue
+		if not _clear_path(at, crowd.positions[i]):
+			continue
+		_hit(i, offset, id, gen, damage, push)
 
 func _wave(at: Vector3, dir: Vector3, inner: float, outer: float, id: int, power: bool, explode := false) -> void:
 	var edge := cos(deg_to_rad(T.ANGLE * 0.5))
@@ -201,10 +188,14 @@ func _clear_path(at: Vector3, point: Vector3) -> bool:
 
 func _area(at: Vector3, radius: float, id: int, gen: int, damage: int, push: float, slam := false) -> void:
 	for i in crowd.positions.size():
-		if crowd.alive[i] and at.distance_squared_to(crowd.positions[i]) <= radius * radius:
-			if not slam and not _clear_path(at, crowd.positions[i]):
-				continue
-			_hit(i, crowd.positions[i] - at, id, gen, damage, push)
+		if crowd.alive[i] == 0:
+			continue
+		var reach := radius + (0.38 if crowd.heavy[i] != 0 else 0.33)
+		if at.distance_squared_to(crowd.positions[i]) > reach * reach:
+			continue
+		if not slam and not _clear_path(at, crowd.positions[i]):
+			continue
+		_hit(i, crowd.positions[i] - at, id, gen, damage, push)
 
 func _hit(i: int, offset: Vector3, id: int, gen: int, damage: int, push: float) -> void:
 	var mask := 1 << maxi(gen, 0)
