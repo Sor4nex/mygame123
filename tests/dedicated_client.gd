@@ -30,7 +30,7 @@ func run() -> void:
 		game.net.send_input(move, Vector3.FORWARD)
 		await create_timer(0.055).timeout
 	if absf(game.ground.x - start) < 0.8:
-		fail("server did not move local player")
+		fail("server did not move local player: %.2f -> %.2f" % [start, game.ground.x])
 		return
 	print("PASS slot ", slot, " local movement is authoritative")
 	game.net.local_actions(2, Vector3.FORWARD, Vector3.ZERO)

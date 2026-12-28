@@ -7,7 +7,7 @@ func _initialize() -> void:
 	DirAccess.make_dir_recursive_absolute(path)
 	var pack := PCKPacker.new()
 	var result := pack.pck_start(path + "RIFT.pck")
-	var files := ["project.godot", "main.tscn", "tests/playtest.gd", "assets/Knight.glb", "assets/LICENSE.txt", "assets/MakeHumanHead.json", "assets/MakeHuman-CREDITS.txt"]
+	var files := ["project.godot", "main.tscn", "tests/playtest.gd", "assets/KatanaMoves.bin", "lab/katana.gd", "lab/pose_baker.gd", "assets/Knight.glb", "assets/Swordsman.glb", "assets/Quaternius-CREDITS.txt", "assets/LICENSE.txt", "assets/MakeHumanHead.json", "assets/MakeHuman-CREDITS.txt"]
 	for filename in DirAccess.get_files_at("res://scripts"):
 		if filename.ends_with(".gd"):
 			files.append("scripts/" + filename)

@@ -1,6 +1,10 @@
 extends Control
 
+const Land := preload("res://scripts/terrain.gd")
+
 const T := preload("res://scripts/tuning.gd")
+const WaveRun := preload("res://scripts/wave_run.gd")
+const Progress := preload("res://scripts/run_progress.gd")
 const INK := Color("0c1420ed")
 const IVORY := Color("fff3dc")
 const GOLD := Color("f6c67c")
@@ -8,25 +12,31 @@ const AQUA := Color("6cf7df")
 const DUST := Color("b7c8d6")
 const LINE := Color("6c858c")
 var g
+const Streak := preload("res://scripts/streak.gd")
+var streak: Streak
 var font := SystemFont.new()
 var heavy := SystemFont.new()
 
 func setup(game) -> void:
 	g = game
+	streak = Streak.new()
+	add_child(streak)
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	font.font_names = PackedStringArray(["Segoe UI", "Arial"])
 	heavy.font_names = font.font_names
 	heavy.font_weight = 700
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	if g and g.combat:
+		streak.step(delta, g)
 	queue_redraw()
 
 func _label(at: Vector2, value: String, px: int, color: Color, bold := false, centered := false) -> void:
 	var face := heavy if bold else font
 	if centered:
 		at.x -= roundf(face.get_string_size(value, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x * 0.5)
-	draw_string_outline(face, at, value, HORIZONTAL_ALIGNMENT_LEFT, -1, px, 4, Color("07101bbd"))
+	draw_string_outline(face, at, value, HORIZONTAL_ALIGNMENT_LEFT, -1, px, 4, Color(Color("07101bbd"), 0.74 * color.a))
 	draw_string(face, at, value, HORIZONTAL_ALIGNMENT_LEFT, -1, px, color)
 
 func _panel(x: float, y: float, w: float, h: float, accent: Color) -> void:
@@ -71,7 +81,7 @@ func _badge(center: Vector2, idx: int, key: String, title: String, remaining: fl
 	_label(center + Vector2(43,19), title, 17, IVORY)
 
 func _reticle() -> void:
-	var origin: Vector3 = g.ground
+	var origin: Vector3 = Land.surface(g.ground)
 	var dir: Vector3 = g.combat.facing if g.combat.swing >= 0 else g.aim
 	var side := dir.cross(Vector3.UP)
 	var color := GOLD if g.empowered else AQUA
@@ -86,9 +96,9 @@ func _reticle() -> void:
 		for i in 48:
 			var a := i * TAU / 48
 			var b := a + 0.082
-			var start := origin + Vector3(cos(a),0,sin(a)) * T.SLAM_RADIUS
-			var end := origin + Vector3(cos(b),0,sin(b)) * T.SLAM_RADIUS
-			draw_line(rig.unproject_position(start), rig.unproject_position(end), Color(GOLD,0.72), 2.0, true)
+			var start: Vector3 = origin + Vector3(cos(a),0,sin(a)) * T.SLAM_RADIUS * g.combat.reach_scale
+			var end: Vector3 = origin + Vector3(cos(b),0,sin(b)) * T.SLAM_RADIUS * g.combat.reach_scale
+			draw_line(rig.unproject_position(Land.surface(start)), rig.unproject_position(Land.surface(end)), Color(GOLD,0.72), 2.0, true)
 		return
 	var tip := rig.unproject_position(origin + dir * 2.86)
 	var left := rig.unproject_position(origin + dir * 2.32 - side * 0.27)
@@ -122,14 +132,17 @@ func _draw() -> void:
 	_diamond(Vector2(70,67),21,Color(accent,0.16),true)
 	draw_colored_polygon(PackedVector2Array([Vector2(56,60),Vector2(64,62),Vector2(70,50),Vector2(76,62),Vector2(84,60),Vector2(70,85)]), accent)
 	_diamond(Vector2(70,67),5,INK,true)
-	_label(Vector2(111,55), "КЛИНОК" if not g.empowered else "РАЗЛОМ", 18, accent, true)
+	_label(Vector2(111,55), "ВОИН" if g.run_enabled else ("КЛИНОК" if not g.empowered else "РАЗЛОМ"), 18, accent, true)
 	_label(Vector2(252,55), "%d / %d" % [g.hp,T.HP], 17, IVORY, true)
 	draw_rect(Rect2(112,67,224,13), Color("432b38"))
 	draw_rect(Rect2(112,67,224*g.hp/float(T.HP),13), Color("e75754"))
 	draw_rect(Rect2(112,67,224*g.hp/float(T.HP),3), Color("ff9380"))
 	for i in range(1,10):
 		draw_line(Vector2(112+i*22.4,67), Vector2(112+i*22.4,80), INK, 2)
-	_label(Vector2(113,99), "F1   " + ("Усиление включено" if g.empowered else "Включить усиление"), 14, DUST)
+	if g.run_enabled:
+		_label(Vector2(113,99), "Ур. %d    ·    Опыт %d / %d" % [g.progress.level + 1, g.progress.xp, g.progress.next_cost()], 14, DUST)
+	else:
+		_label(Vector2(113,99), "F1   " + ("Усиление включено" if g.empowered else "Включить усиление"), 14, DUST)
 	var rx := size.x - 372
 	_panel(rx,26,344,82,GOLD)
 	for i in 3:
@@ -137,29 +150,40 @@ func _draw() -> void:
 		if i > 0:
 			draw_line(Vector2(x-57,44),Vector2(x-57,91),Color(LINE,0.5))
 		_label(Vector2(x,55), ["ВРАГИ","ЗА УДАР","УБИТО"][i], 14, DUST, true, true)
-		_label(Vector2(x,90), str([g.horde.living,g.combat.last,g.combat.total][i]), 28, GOLD if i == 1 else IVORY, true, true)
-	_label(Vector2(size.x-117,132), "RIFT 0.3" if g.preview else "%d FPS" % Engine.get_frames_per_second(), 16, DUST, true)
+		_label(Vector2(x,90), str([g.horde.living,g.combat.last,(g.progress.kills if g.run_enabled else g.combat.total)][i]), 28, GOLD if i == 1 else IVORY, true, true)
+	_label(Vector2(size.x-117,132), "RIFT " + str(ProjectSettings.get_setting("application/config/version")) if g.preview else "%d FPS" % Engine.get_frames_per_second(), 16, DUST, true)
 	if "net" in g and g.net:
 		var net_mode: String = g.net.mode
 		var net_text: String = {"hosting": "Хост", "connecting": "Подключение…", "client": "Подключено"}.get(net_mode, "Офлайн")
 		_label(Vector2(rx + 12, 132), "F3   Сеть  ·  " + net_text, 16, DUST if net_mode == "offline" else AQUA, true)
-	if g.pop > 0 and g.combat.last >= 2:
-		_label(Vector2(mid,105-g.pop*20), "× %d" % g.combat.last, 40, GOLD, true, true)
+	if streak.visible:
+		_draw_streak(mid)
+	elif g.pop > 0 and g.combat.last == 2 and g.hp > 0 and g.in_fight():
+		_label(Vector2(mid,135-g.pop*20), "× 2", 34, GOLD, true, true)
+	if g.run_enabled and g.run.phase == WaveRun.FIGHT:
+		_draw_wave_clock(mid)
 	var by := y - 68
 	_panel(mid-365,by-45,730,90,accent)
 	_badge(Vector2(mid-313,by),0,"ЛКМ","Обвал" if g.jumping else "Взмах",g.combat.cooldown if not g.jumping else 0.0,T.SWING_CD,accent)
 	_badge(Vector2(mid-141,by),1,"ПКМ","Вихрь",g.combat.ring_cd,T.RING_CD,AQUA)
 	_badge(Vector2(mid+34,by),2,"ПРОБЕЛ","Прыжок",g.jump_cd,T.JUMP_CD,GOLD)
 	_badge(Vector2(mid+217,by),3,"SHIFT","Рывок",g.dash_cd,T.DASH_CD,IVORY)
+	_label(Vector2(34,y-91),"V   " + ("Полумесяц" if g.combat.style==0 else "Ласточка"),17,AQUA,true)
 	_label(Vector2(34,y-63),"WASD   Движение",17,IVORY,true)
 	_label(Vector2(34,y-35),"СКМ   Камера    ·    Колесо   Зум",16,DUST)
 	var guest: bool = g.net and g.net.mode == "client"
 	var in_coop: bool = not teammate.is_empty() or guest
-	var round_text := "Орда %d   ·   Раунд ведёт хост" if guest else "F2   Орда %d    ·    R   Заново"
-	_label(Vector2(size.x-250,y-63),round_text % T.COUNTS[g.count_index],16,IVORY,true)
+	if g.run_enabled:
+		_label(Vector2(size.x-250,y-63), "Волна %d / %d" % [g.run.wave, WaveRun.TOTAL], 16, IVORY, true)
+	else:
+		var round_text := "Орда %d   ·   Раунд ведёт хост" if guest else "F2   Орда %d    ·    R   Заново"
+		_label(Vector2(size.x-250,y-63),round_text % T.COUNTS[g.count_index],16,IVORY,true)
 	_label(Vector2(size.x-250,y-35),("Esc   Сеть    ·    M   " if g.net and g.net.mode != "offline" else "Esc   Пауза    ·    M   ") + ("Без звука" if g.audio.muted else "Звук"),16,DUST)
 	if not g.started or g.jumping:
 		_label(Vector2(mid,y-142), "ЛКМ в воздухе   ·   Удар по земле" if g.jumping else "Двигайтесь или атакуйте, чтобы начать     ·     Пробел + ЛКМ   Удар по земле", 19, IVORY, true, true)
+	if g.run_enabled and g.run.phase != WaveRun.FIGHT:
+		_draw_run_overlay(guest)
+		return
 	if g.hp <= 0 and in_coop and int(teammate.get("hp",0)) > 0:
 		_label(Vector2(mid,y-142), "Вы пали · Наблюдаете за напарником", 21, IVORY, true, true)
 	elif g.suspended or g.hp <= 0:
@@ -168,3 +192,85 @@ func _draw() -> void:
 		_label(Vector2(mid,y*0.5), "Пауза" if g.hp > 0 else "Вы пали",54,IVORY,true,true)
 		_label(Vector2(mid,y*0.5+49),"Убито  %d     ·     Лучший удар  %d" % [g.combat.total,g.combat.best],23,GOLD,true,true)
 		_label(Vector2(mid,y*0.5+107),"Esc    Продолжить" if g.hp > 0 else ("Хост может начать новый раунд" if guest else "R    Начать заново"),21,IVORY,true,true)
+
+func _draw_streak(mid: float) -> void:
+	var alpha := streak.fade
+	var tier := streak.tier
+	var flash := streak.pulse * streak.pulse
+	var accent := Color(streak.COLORS[tier], alpha)
+	var title: String = streak.TITLES[tier]
+	var extent := 98.0 + tier * 9.0
+	var number := "×%d" % streak.count
+	var number_px := 38 + roundi(7.0 * flash)
+	var digits := heavy.get_string_size(number, HORIZONTAL_ALIGNMENT_LEFT, -1, number_px).x
+	var letters := heavy.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, 18).x
+	var left := -(digits + letters + 12.0) * 0.5
+	draw_set_transform(Vector2(mid, 123 if g.run_enabled else 62))
+	# Faceted backplate and a timer that drains towards the centre.
+	var plate := PackedVector2Array([Vector2(-extent-15, -20), Vector2(extent+15,-20),
+		Vector2(extent-6,23), Vector2(-extent+6,23)])
+	draw_colored_polygon(plate, Color(INK, 0.79 * alpha))
+	draw_line(Vector2(-extent-15,-20), Vector2(extent+15,-20), Color(accent, alpha*0.36), 1.0)
+	var bar := (extent-6) * streak.remaining / streak.WINDOW
+	draw_line(Vector2(-bar,23), Vector2(bar,23), accent, 2.5)
+	for side in [-1, 1]:
+		var start := Vector2(side * (extent+7), 3)
+		var finish := start + Vector2(side * (56 + flash * 19), -9)
+		draw_colored_polygon(PackedVector2Array([start, finish, start + Vector2(-side * 3, 5)]), accent)
+		for j in tier + 1:
+			var p := start + Vector2(side * (6 + j * 9), 10)
+			draw_line(p, p + Vector2(side * 5, -9), accent, 3.0, true)
+		_diamond(Vector2(side*bar,23), 3.5, Color(IVORY,alpha), true)
+	_label(Vector2(left, 14 + flash * 2), number, number_px, accent, true)
+	_label(Vector2(left + digits + 12, 8), title, 18, Color(IVORY,alpha), true)
+	draw_set_transform(Vector2.ZERO)
+
+func _draw_wave_clock(mid: float) -> void:
+	var seconds := ceili(g.run.remaining)
+	var time := "%d:%02d" % [floori(seconds / 60.0), seconds % 60]
+	var tint := GOLD if seconds > 5 else Color("ff9c78")
+	_panel(mid - 109, 24, 218, 60, tint)
+	_label(Vector2(mid - 52, 59), "ВОЛНА %d / %d" % [g.run.wave, WaveRun.TOTAL], 16, DUST, true, true)
+	_label(Vector2(mid + 59, 62), time, 30, tint, true, true)
+	var ratio := clampf(g.run.remaining / g.run.duration(), 0.0, 1.0)
+	draw_line(Vector2(mid - 98, 75), Vector2(mid - 98 + 196 * ratio, 75), tint, 2)
+
+func _perk_rect(index: int) -> Rect2:
+	return Rect2(size * 0.5 + Vector2(-437 + index * 294, -39), Vector2(286, 151))
+
+func perk_at(point: Vector2) -> int:
+	for i in g.progress.choices.size():
+		if _perk_rect(i).has_point(point):
+			return i
+	return -1
+
+func _draw_run_overlay(guest: bool) -> void:
+	var center := size * 0.5
+	draw_rect(Rect2(Vector2.ZERO, size), Color("070f1ccf"))
+	if g.run.phase == WaveRun.BREAK:
+		_label(center + Vector2(0, -180), "Волна %d отбита" % g.run.wave, 43, IVORY, true, true)
+		_label(center + Vector2(0, -128), "Следующая волна через %d с" % ceili(g.run.remaining), 24, GOLD, true, true)
+		var choices: PackedInt32Array = g.progress.choices
+		if choices.is_empty():
+			_label(center + Vector2(0, -64), ("Все готовы" if g.run.countdown else "Ждём выбора напарника"), 20, DUST, false, true)
+		else:
+			_label(center + Vector2(0,-65), "Выберите перк · доступно выборов %d" % g.progress.pending, 21, IVORY, false, true)
+		for index in choices.size():
+			var id := choices[index]
+			var box := _perk_rect(index)
+			var color := AQUA if box.has_point(get_local_mouse_position()) else GOLD
+			_panel(box.position.x, box.position.y, box.size.x, box.size.y, color)
+			_label(box.position + Vector2(20,31), str(index+1), 18, color, true)
+			_label(box.position + Vector2(20,69), Progress.TITLES[id], 23, IVORY, true)
+			var note: String = Progress.NOTES[id]
+			if id == Progress.FINISHER and g.progress.ranks[id] > 0:
+				note = "Волна третьего взмаха летит дальше"
+			_label(box.position + Vector2(20,100), note, 15, DUST)
+			_label(box.position + Vector2(20,130), "Ранг %d" % (g.progress.ranks[id]+1), 14, color, true)
+		if g.hp <= 0:
+			_label(center + Vector2(0, 164), "Вы вернётесь в начале следующей волны", 19, AQUA, true, true)
+		return
+	var won: bool = g.run.phase == WaveRun.VICTORY
+	_label(center + Vector2(0, -84), "Пять волн отбиты" if won else "Забег окончен", 50, IVORY, true, true)
+	_label(center + Vector2(0, -32), "Волна %d / %d     ·     Убито %d" % [g.run.wave, WaveRun.TOTAL, g.progress.kills], 23, GOLD, true, true)
+	_label(center + Vector2(0, 38), "R   Запросить новый забег" if guest else "R   Начать новый забег", 21, IVORY, true, true)

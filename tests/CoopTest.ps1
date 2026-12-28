@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [ValidateRange(1, 65535)]
-    [int]$Port = 24630
+    [int]$Port = 24630,
+    [switch]$Waves
 )
 
 $ErrorActionPreference = 'Stop'
@@ -10,11 +11,12 @@ $engine = Join-Path $project '.engine\Godot_v4.5.1-stable_win64_console.exe'
 $run = Join-Path $project ('.engine\coop-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $run | Out-Null
 $processes = @()
+$extra = if ($Waves) { "--waves" } else { "" }
 
 try {
     foreach ($role in @('host', 'client')) {
         $log = Join-Path $run "$role.log"
-        $arguments = "--headless --path `"$project`" --log-file `"$log`" --script tests/coop_test.gd -- --$role --port=$Port --sync=`"$run`""
+        $arguments = "--headless --path `"$project`" --log-file `"$log`" --script tests/coop_test.gd -- --$role --port=$Port --sync=`"$run`" $extra"
         $processes += Start-Process -FilePath $engine -ArgumentList $arguments -WorkingDirectory $project -WindowStyle Hidden -PassThru
     }
 

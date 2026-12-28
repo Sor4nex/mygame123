@@ -18,7 +18,7 @@ try {
             "--script `"$PSScriptRoot/dedicated_client.gd`" -- --$role --port=$Port"
         }
         $packOption = if ($role -eq 'second' -and $LegacyPack) { "--main-pack `"$LegacyPack`"" } else { '' }
-        $arguments = "--headless --path `"$project`" $packOption --log-file `"$run/$role.log`" $mode"
+        $arguments = "--headless --max-fps 90 --path `"$project`" $packOption --log-file `"$run/$role.log`" $mode"
         $processes += Start-Process -FilePath $engine -ArgumentList $arguments -WorkingDirectory $project -WindowStyle Hidden -PassThru
         Start-Sleep -Milliseconds 450
     }

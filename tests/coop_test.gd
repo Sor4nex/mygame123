@@ -27,6 +27,8 @@ func run() -> void:
 		quit(2)
 		return
 	game = load("res://main.tscn").instantiate()
+	var waves := "--waves" in args
+	game.run_enabled = waves
 	root.add_child(game)
 	game._test = true
 	game.audio.muted = true
@@ -34,7 +36,12 @@ func run() -> void:
 	if not _check(net != null, "co-op controller initialized"):
 		quit(1)
 		return
-	if is_host:
+	if waves:
+		if is_host:
+			await _waves_host()
+		else:
+			await _waves_client()
+	elif is_host:
 		await _host()
 	else:
 		await _client()
@@ -75,7 +82,8 @@ func _host() -> void:
 	if not await _until(func(): return game.horde.living < living, "guest sword kills on host"):
 		return
 	await create_timer(0.55).timeout
-	_place_target(net.partner.ground - FORWARD * 3.0)
+	# The whirlwind is a blade sweep of about 2.3 m, so the target stands within it.
+	_place_target(net.partner.ground - FORWARD * 2.0)
 	living = game.horde.living
 	_mark("circle_ready")
 	if not await _until(func(): return game.horde.living < living, "guest circle hits behind on host"):
@@ -152,6 +160,68 @@ func _client() -> void:
 			"guest returns offline when the host closes the room"):
 		_mark("client_offline")
 
+
+func _waves_host() -> void:
+	if not _check(net.host(port) == OK, "campaign host started"):
+		return
+	_mark("host_ready")
+	if not await _until(func(): return net.has_guest(), "campaign guest joined"):
+		return
+	_check(game.horde.living == 35, "first wave scales for two")
+	net.partner.ground = Vector3.RIGHT * 9.0
+	game.ground = Vector3.LEFT * 9.0
+	for i in game.horde.positions.size():
+		var at: Vector3 = net.partner.ground if i < 18 else game.ground
+		game.horde.set_pose(i, at + Vector3.FORWARD * 2.0)
+		game.horde.health[i] = 100
+	game.horde.set_pose(34, Vector3.BACK * 20.0)
+	_mark("fighters_ready")
+	if not await _until(func(): return net.partner.progress.kills == 18, "guest earns experience for their own kills"):
+		return
+	net.partner.hp = 0
+	# The whirlwind is now a real 0.43 s blade sweep with about 2.3 m reach. Restage the
+	# host's targets inside that circle right before the spin, since they have walked in.
+	for i in range(18, 34):
+		game.horde.set_pose(i, game.ground + Vector3.FORWARD * 2.0)
+	game.attack(true)
+	if not await _until(func(): return game.horde.living == 1, "host whirlwind clears the staged enemies"):
+		return
+	_check(game.horde.living == 1, "one enemy still stands at wave deadline")
+	game.run.remaining = 0.07
+	if not await _until(func(): return game.run.phase == 1, "wave clock clears the arena and starts the break"):
+		return
+	_check(game.horde.living == 0 and game.progress.kills == 16 and game.progress.pending == 1, "arena cleanup grants no kill XP")
+	if not await _until(func(): return net.partner.progress.pending == 0, "server accepted guest selection"):
+		return
+	_check(not game.run.countdown and game.run.remaining > 24.0, "guest cannot skip the break while host has a pick")
+	_check(net.partner.progress.ranks[0] == 1, "guest gained selected radius perk")
+	game._choose_local(game.progress.choices.find(1))
+	if not await _until(func(): return game.run.countdown and game.run.remaining <= 5.0,
+			"all selections start a five-second countdown"):
+		return
+	if not await _until(func(): return _has("next_wave"), "guest receives second wave and revival"):
+		return
+	_check(net.partner.hp > 0 and net.partner.progress.kills == 18, "revival preserves experience")
+	net.leave()
+
+func _waves_client() -> void:
+	if not await _until(func(): return _has("host_ready"), "campaign host ready"):
+		return
+	net.join("127.0.0.1", port)
+	if not await _until(func(): return _mode() == "client" and _has("fighters_ready"), "campaign client ready"):
+		return
+	_action(2)
+	if not await _until(func(): return game.run.phase == 1 and game.progress.choices.size() == 3 and game.hp == 0, "dead guest sees three perks during synchronized break"):
+		return
+	_check(game.progress.pending == 1 and game.run.remaining > 25.0 and not game.horde.visible, "client sees original break and a cleared arena")
+	game._choose_local(game.progress.choices.find(0))
+	if not await _until(func(): return game.run.countdown and game.run.remaining <= 5.0, "client receives shortened countdown"):
+		return
+	if not await _until(func(): return game.run.wave == 2 and game.hp == 70 and game.horde.living == 49 and game.progress.ranks[0] == 1,
+			"client sees second wave, seventy health and persistent perks"):
+		return
+	_mark("next_wave")
+	await _until(func(): return _mode() == "offline", "campaign server closed cleanly")
 
 func _place_target(at: Vector3) -> void:
 	# Keep unrelated grunts far from the three staged damage checks.

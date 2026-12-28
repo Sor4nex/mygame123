@@ -30,13 +30,17 @@ const GRAVITY := 27.0
 const JUMP_CD := 1.05
 const SLAM_SPEED := 21.0
 const SLAM_RADIUS := 5.4
-const RING_RADIUS := 7.0
+# Вихрь: кольцо эффекта и длительность оборота; попадания считает клинок в combat.gd.
+const RING_RADIUS := 2.2
+const SPIN_TIME := 0.43
 const RING_CD := 3.3
 
+# Полуэллипс волны и следа: боковой радиус и растяжение вперёд. Сам клинок
+# бьёт по запечённым позам из assets/KatanaMoves.bin и в этих метрах не нуждается.
 const ANGLE := 170.0
-const REACH := 4.9
+const REACH := 1.42
 const STRETCH := 1.4
-const SWING_TIME := 0.20
+const SWING_TIME := 0.32
 const SWING_CD := 0.32
 const INPUT_BUFFER := 0.085
 const WAVE_RADIUS := 11.5
@@ -52,3 +56,16 @@ static func reach_scale(angle: float) -> float:
 
 static func ellipse_distance(v: Vector3, forward: Vector3) -> float:
 	return Vector2(v.dot(forward.cross(Vector3.UP)), v.dot(forward) / STRETCH).length()
+
+
+# Trajectory of the katana trail relative to the hit sweep. Shared by the client
+# renderer and the baked frames in assets/KatanaMoves.bin. Keep the centre at half time.
+static func cut_phase(index: int, t: float) -> float:
+	const WEIGHTS := [0.52, 0.68, 0.80]
+	return lerpf(t, smoothstep(0.0, 1.0, t), WEIGHTS[index])
+
+static func cut_height(index: int, p: float) -> float:
+	match index:
+		0: return 0.48 + 1.69 * p + 0.28 * sin(PI * p)
+		1: return 2.46 - 2.13 * p - 0.17 * sin(PI * p)
+		_: return 0.20 + 1.19 * smoothstep(0.0, 0.52, p)

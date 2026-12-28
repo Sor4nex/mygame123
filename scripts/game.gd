@@ -1,7 +1,14 @@
 extends Node3D
 
+const Land := preload("res://scripts/terrain.gd")
+
 const T := preload("res://scripts/tuning.gd")
 const Combat := preload("res://scripts/combat.gd")
+const WaveRun := preload("res://scripts/wave_run.gd")
+const Progress := preload("res://scripts/run_progress.gd")
+var run_enabled := true
+var run := WaveRun.new()
+var progress := Progress.new()
 const Fx := preload("res://scripts/fx.gd")
 var net
 var online_menu
@@ -40,6 +47,7 @@ var spin := 0.0
 var hit_pause := 0.0
 var _test := false
 var preview := false
+var _next_soul_sound := 0
 var _last_shaken := -1
 var _queued_aim := Vector3.ZERO
 var _queued_power := false
@@ -63,6 +71,7 @@ func _ready() -> void:
 	var dedicated := "--dedicated" in args
 	preview = "--preview" in args
 	_test = "--bench" in args or preview or "--smoke" in args
+	run_enabled = run_enabled and not _test and not ("--sandbox" in args)
 	if "--500" in args:
 		count_index = 1
 	audio.muted = _test or dedicated
@@ -84,6 +93,7 @@ func _ready() -> void:
 		runner.start(self, args)
 
 func _start_dedicated(args: PackedStringArray) -> void:
+	Engine.max_fps = 60
 	var port := 7777
 	for arg in args:
 		if arg.begins_with("--port="):
@@ -98,11 +108,69 @@ func _start_dedicated(args: PackedStringArray) -> void:
 		push_error("Cannot listen on UDP %d: %s" % [port, error_string(result)])
 		get_tree().quit(1)
 		return
-	print("RIFT: dedicated server listening on UDP %d, %d enemies, 2 player slots" % [port, T.COUNTS[count_index]])
+	print("RIFT: dedicated server listening on UDP %d, 2 player slots (%s)" % [port, "five waves" if run_enabled else "sandbox"])
 
 func reset() -> void:
+	run = WaveRun.new()
+	progress = Progress.new()
 	_reset_actor()
-	horde.setup(T.COUNTS[count_index], T.ARENA, T.ENEMY_SPEED, 34291)
+	if run_enabled:
+		empowered = false
+		run.spawn(horde)
+	else:
+		horde.setup(T.COUNTS[count_index], T.ARENA, T.ENEMY_SPEED, 34291)
+
+func _apply_perks() -> void:
+	combat.reach_scale = progress.reach_scale()
+	combat.damage_scale = progress.damage_scale()
+	combat.finisher_rank = progress.ranks[Progress.FINISHER]
+
+func choose_perk(index: int, offer: int) -> void:
+	if run_enabled and run.phase == WaveRun.BREAK and progress.choose(index, offer):
+		_apply_perks()
+
+func _choose_local(index: int) -> void:
+	if not run_enabled or run.phase != WaveRun.BREAK or index >= progress.choices.size():
+		return
+	if net.mode == "client":
+		net.local_actions(7 + index, Vector3(progress.offer_id, 0, 0), Vector3.ZERO)
+	else:
+		choose_perk(index, progress.offer_id)
+
+func advance_run(dt: float, other = null) -> bool:
+	if not run_enabled or not started:
+		return false
+	var before := run.phase
+	var alive := int(hp > 0) + int(other != null and other.hp > 0)
+	var all_ready: bool = progress.pending == 0 and (other == null or other.progress.pending == 0)
+	if run.step(dt, alive, all_ready):
+		# Keep earned ranks while resetting movement, cooldowns and pending combat.
+		var old_hp := hp
+		_reset_actor()
+		hp = min(T.HP, old_hp + 35) if old_hp > 0 else 70
+		started = true
+		if other != null:
+			var partner_hp: int = other.hp
+			other.fx = fx
+			other._reset_actor()
+			other.hp = mini(T.HP, partner_hp + 35) if partner_hp > 0 else 70
+			other.started = true
+			ground = Vector3.LEFT * 2.0
+			other.ground = Vector3.RIGHT * 2.0
+		run.spawn(horde)
+		return true
+	if before == WaveRun.FIGHT and (run.phase == WaveRun.BREAK or run.phase == WaveRun.VICTORY):
+		horde.clear_arena()
+		if run.phase == WaveRun.BREAK:
+			progress.offer()
+			if other != null:
+				other.progress.offer()
+			if all_ready:
+				run.step(0.0, alive, true)
+	return false
+
+func in_fight() -> bool:
+	return not run_enabled or run.phase == WaveRun.FIGHT
 
 func _reset_actor() -> void:
 	rig.orbit(false)
@@ -137,10 +205,14 @@ func _reset_actor() -> void:
 		fx = Fx.new()
 		add_child(fx)
 		fx.setup()
+		fx.absorbed.connect(_absorbed)
 	combat = Combat.new()
 	combat.crowd = horde
 	combat.swung.connect(_swung)
 	combat.killed.connect(_killed)
+	combat.defeated.connect(_reward)
+	combat.finisher_wave.connect(_finisher_wave)
+	_apply_perks()
 	combat.wounded.connect(_wounded)
 	combat.exploded.connect(_exploded)
 	combat.launched.connect(_wave)
@@ -149,32 +221,66 @@ func _reset_actor() -> void:
 		rig.follow(ground, 0)
 	_show_hero(0, false)
 
+func _reward(heavy: bool) -> void:
+	if run_enabled:
+		progress.reward(heavy)
+
+func _finisher_wave(at: Vector3, dir: Vector3, inner: float, outer: float) -> void:
+	fx.wave(at, dir, outer, T.WAVE_TIME, inner)
+	_net_effect(8, Vector3(at.x, inner, at.z), dir, outer)
+
 func _swung(power: bool) -> void:
-	audio.play("wind", 0.82 if power else 1.0)
+	var pitch: float = 0.82 if power else [1.0, 1.13, 0.86][combat.combo]
+	audio.play("wind", pitch)
+	_net_effect(10, ground, aim, pitch)
+
+func _absorbed(target: Node3D) -> void:
+	target.absorb()
+	var now := Time.get_ticks_msec()
+	if target == hero and now >= _next_soul_sound:
+		audio.play("soul")
+		_next_soul_sound = now + 205
+
+func _reverse_cut() -> bool:
+	return not combat.spinning and (combat.combo == 1 if combat.style == 0 else combat.combo != 1)
+
+func _contact(id: int, lethal: bool) -> void:
+	if id <= _last_shaken:
+		return
+	_last_shaken = id
+	if combat.swing < 0:
+		return
+	var tangent := combat.facing.cross(Vector3.UP) * (-1.0 if _reverse_cut() else 1.0)
+	var strength := 0.076 if lethal else 0.061
+	if combat.combo == 2 or combat.charged:
+		strength *= 1.38
+	if not is_guest_actor and not net.dedicated:
+		rig.kick(tangent, strength)
+	if net.mode == "offline":
+		hit_pause = 0.033 if lethal else 0.016
+	_net_effect(9, ground, tangent, strength)
 
 func _wave(at: Vector3, dir: Vector3) -> void:
 	fx.wave(at, dir, T.WAVE_RADIUS, T.WAVE_TIME)
 	_net_effect(1, at, dir)
 
 func _wounded(at: Vector3, dir: Vector3, id: int) -> void:
-	fx.wound(at, dir)
-	_net_effect(2, at, dir)
-	if id > _last_shaken:
-		_last_shaken = id
-		rig.shake = maxf(rig.shake, T.SHAKE * 0.6)
-		hit_pause = 0.016
+	var reverse := _reverse_cut()
+	_contact(id, false)
+	if not net.dedicated:
+		fx.wound(at, dir, reverse)
+	_net_effect(2, at, dir, float(reverse))
 	if crack_cd <= 0.0:
 		audio.play("armor")
 		crack_cd = 0.06
 
-func _killed(at: Vector3, dir: Vector3, power: bool, id: int) -> void:
-	fx.burst(at, dir, power)
-	_net_effect(3, at, dir, float(power))
+func _killed(at: Vector3, dir: Vector3, power: bool, id: int, heavy: bool) -> void:
+	var reverse := _reverse_cut()
+	_contact(id, true)
+	if not net.dedicated:
+		fx.burst(at, dir, power, hero, heavy, reverse)
+	_net_effect(3, at, dir, float(int(power) | (int(heavy) << 1) | (int(reverse) << 2)))
 	pop = 0.55
-	if id > _last_shaken:
-		_last_shaken = id
-		hit_pause = 0.033 if combat.swing >= 0 or impact > 0 else 0.0
-		rig.shake = maxf(rig.shake, T.SHAKE * (0.95 if power else 0.65))
 	if crack_cd <= 0:
 		crack_cd = 0.094
 		audio.play("crack")
@@ -188,10 +294,11 @@ func _exploded(at: Vector3, radius: float, generation: int) -> void:
 
 func _radial(at: Vector3, radius: float, slam: bool) -> void:
 	fx.ring(at, radius, slam)
-	_net_effect(5, at, Vector3.ZERO, float(slam))
-	rig.shake = T.SHAKE
+	_net_effect(5, at, Vector3.ZERO, radius if slam else -radius)
+	if not is_guest_actor:
+		rig.shake = T.SHAKE
 	impact = 0.14 if slam else 0.0
-	spin = 0.0 if slam else 0.27
+	spin = 0.0 if slam else T.SPIN_TIME
 	audio.play("land" if slam else "vortex", 0.86 if slam else 1.0)
 
 func _notification(what: int) -> void:
@@ -201,7 +308,7 @@ func _notification(what: int) -> void:
 
 func _net_effect(kind: int, at: Vector3, dir := Vector3.ZERO, value := 0.0) -> void:
 	if net and (net.has_guest() or (net.dedicated and net.first_id != 0)):
-		net.queue_effect(kind, at, dir, value)
+		net.queue_effect(-kind if is_guest_actor else kind, at, dir, value)
 
 func _input(event: InputEvent) -> void:
 	if _test or is_guest_actor or not online_menu:
@@ -218,14 +325,20 @@ func _input(event: InputEvent) -> void:
 					net.restart()
 				elif net.mode == "offline":
 					reset()
-				elif net.mode == "client" and hp <= 0:
+				elif net.mode == "client" and (hp <= 0 or run.phase >= WaveRun.VICTORY):
 					net.local_actions(6, aim, Vector3.ZERO)
+			KEY_1, KEY_2, KEY_3:
+				_choose_local(event.physical_keycode - KEY_1)
 			KEY_F1:
+				if run_enabled:
+					return
 				if net.mode == "client":
 					net.local_actions(5, aim, Vector3.ZERO)
 				elif net.mode != "connecting":
 					empowered = not empowered
 			KEY_F2:
+				if run_enabled:
+					return
 				if net.mode == "hosting" or net.mode == "offline":
 					count_index = (count_index + 1) % T.COUNTS.size()
 					if net.mode == "hosting":
@@ -235,6 +348,9 @@ func _input(event: InputEvent) -> void:
 			KEY_F11:
 				var win := get_window()
 				win.mode = Window.MODE_WINDOWED if win.mode == Window.MODE_FULLSCREEN else Window.MODE_FULLSCREEN
+			KEY_V:
+				if not suspended and hp > 0 and in_fight():
+					_dispatch_action(10)
 			KEY_M:
 				audio.muted = not audio.muted
 			KEY_ESCAPE:
@@ -248,6 +364,11 @@ func _input(event: InputEvent) -> void:
 			KEY_SHIFT:
 				_dispatch_action(4)
 	if event is InputEventMouseButton:
+		if event.pressed and event.button_index == MOUSE_BUTTON_LEFT and run_enabled and run.phase == WaveRun.BREAK:
+			var index: int = hud.perk_at(event.position)
+			if index >= 0:
+				_choose_local(index)
+			return
 		if event.button_index == MOUSE_BUTTON_MIDDLE:
 			rig.orbit(event.pressed and not suspended and hp > 0)
 		elif event.pressed and hp > 0 and not suspended:
@@ -273,6 +394,7 @@ func _dispatch_action(action: int) -> void:
 		1, 2: attack(action == 2)
 		3: jump()
 		4: evade(_movement())
+		10: combat.switch_style()
 
 func _movement() -> Vector3:
 	var x := int(Input.is_physical_key_pressed(KEY_D)) - int(Input.is_physical_key_pressed(KEY_A))
@@ -280,16 +402,16 @@ func _movement() -> Vector3:
 	return rig.move_direction(Vector2(x, z))
 
 func attack(radial: bool) -> void:
-	if suspended or hp <= 0:
+	if suspended or hp <= 0 or not in_fight():
 		return
 	started = true
 	if jumping:
-		if not diving:
+		if not diving and combat.swing < 0:
 			diving = true
 			vertical = -T.SLAM_SPEED
 			audio.play("wind", 1.4)
 	elif radial:
-		combat.circle(ground, false)
+		combat.circle(ground, false, aim)
 	else:
 		# A single early click near the end of recovery still produces one swing.
 		if combat.cooldown > 0 and combat.cooldown <= T.INPUT_BUFFER:
@@ -299,19 +421,22 @@ func attack(radial: bool) -> void:
 			combat.strike(ground, aim, empowered)
 
 func jump() -> void:
-	if suspended or hp <= 0 or jumping or jump_cd > 0 or combat.swing >= 0 or spin > 0:
+	if suspended or hp <= 0 or not in_fight() or jumping or jump_cd > 0 or spin > 0:
+		return
+	# Jumping during the last INPUT_BUFFER of a swing cancels it along with a buffered click.
+	if combat.swing >= 0 and combat.cooldown > T.INPUT_BUFFER:
 		return
 	started = true
 	_queued_aim = Vector3.ZERO
 	jumping = true
 	jump_cd = T.JUMP_CD
-	vertical = T.JUMP_SPEED
-	fx.jump(ground)
-	_net_effect(6, ground)
+	vertical = T.JUMP_SPEED * progress.jump_scale()
+	fx.jump(Land.surface(ground))
+	_net_effect(6, Land.surface(ground))
 	audio.play("wind", 1.65)
 
 func evade(move: Vector3) -> void:
-	if suspended or hp <= 0 or dash_cd > 0 or diving:
+	if suspended or hp <= 0 or not in_fight() or dash_cd > 0 or diving:
 		return
 	started = true
 	dash = T.DASH_TIME
@@ -319,9 +444,11 @@ func evade(move: Vector3) -> void:
 	dash_dir = aim if move.is_zero_approx() else move
 	_move_velocity = Vector3.ZERO
 	_dash_carry = Vector3.ZERO
-	var end := (ground + dash_dir * T.DASH_SPEED * T.DASH_TIME).limit_length(T.ARENA - 0.75)
-	fx.dash(ground + Vector3.UP * height, dash_dir, ground.distance_to(end))
-	_net_effect(7, ground + Vector3.UP * height, dash_dir, ground.distance_to(end))
+	var end := ground
+	for i in 10:
+		end = Land.slide(end, end + dash_dir * T.DASH_SPEED * T.DASH_TIME / 10.0, height).limit_length(T.ARENA - 0.75)
+	fx.dash(Land.surface(ground) + Vector3.UP * height, dash_dir, ground.distance_to(end))
+	_net_effect(7, Land.surface(ground) + Vector3.UP * height, dash_dir, ground.distance_to(end))
 	audio.play("dash")
 
 func _physics_process(dt: float) -> void:
@@ -334,7 +461,15 @@ func _physics_process(dt: float) -> void:
 		return
 	if online_menu and online_menu.opened:
 		return
-	if suspended or hp <= 0 or not combat:
+	if suspended or not combat:
+		return
+	if not in_fight() or hp <= 0:
+		advance_run(dt)
+		fx.step(dt)
+		hero.fade_trail(dt)
+		hero.fade_pulse(dt)
+		if not in_fight():
+			horde.rest(dt)
 		return
 	var move := Vector3.ZERO if _test else _movement()
 	if not move.is_zero_approx():
@@ -344,6 +479,7 @@ func _physics_process(dt: float) -> void:
 		return
 	if started:
 		simulate(dt, move)
+		advance_run(dt)
 	rig.follow(ground, dt)
 	if combat.swing < 0 and not _test:
 		aim = rig.direction(ground, get_viewport().get_mouse_position(), aim)
@@ -383,7 +519,7 @@ func _step_actor(dt: float, move: Vector3) -> bool:
 				combat.circle(ground, true)
 				diving = false
 	combat.step(dt, ground)
-	if not _queued_aim.is_zero_approx() and combat.cooldown <= 0.0:
+	if not _queued_aim.is_zero_approx() and combat.cooldown <= 0.0 and not jumping:
 		combat.strike(ground, _queued_aim, _queued_power)
 		_queued_aim = Vector3.ZERO
 	return height < 0.55 and dash_step <= 0 and impact <= 0
@@ -415,7 +551,16 @@ func _walk(dt: float, move: Vector3) -> void:
 
 func _move_hero(offset: Vector3) -> void:
 	var edge := T.ARENA - 0.75
-	ground += offset
+	var old_floor := Land.elevation(ground)
+	var next := Land.slide(ground, ground + offset, height)
+	var drop := old_floor - Land.elevation(next)
+	if jumping or drop > Land.STEP + offset.length() * Land.SLOPE:
+		if not jumping:
+			vertical = 0.0
+			jumping = true
+			_queued_aim = Vector3.ZERO
+		height = maxf(0, height + drop)
+	ground = next
 	if ground.length_squared() >= edge * edge:
 		ground = ground.limit_length(edge)
 		var normal := ground.normalized()
@@ -424,7 +569,9 @@ func _move_hero(offset: Vector3) -> void:
 
 func _show_hero(dt: float, moving: bool, move := Vector3.ZERO) -> void:
 	var facing := combat.facing if combat.swing >= 0 else aim
-	hero.position = ground + Vector3.UP * height
+	hero.position = Land.surface(ground) + Vector3.UP * height
 	hero.rotation.y = atan2(-facing.x, -facing.z)
+	hero.style = combat.style
 	hero.combo = combat.combo
-	hero.pose(dt, moving, jumping, 1.0 if impact > 0 else combat.swing, combat.charged if combat.swing >= 0 else empowered, diving or impact > 0, 1.0 - spin / 0.27 if spin > 0 else -1.0, dash > 0, move.rotated(Vector3.UP, -hero.rotation.y))
+	hero.reach_scale = combat.reach_scale
+	hero.pose(dt, moving, jumping, 1.0 if impact > 0 else combat.swing, combat.charged if combat.swing >= 0 else empowered, diving or impact > 0, combat.swing if combat.spinning else -1.0, dash > 0, move.rotated(Vector3.UP, -hero.rotation.y))

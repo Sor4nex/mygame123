@@ -1,5 +1,7 @@
 extends Node3D
 
+const Land := preload("res://scripts/terrain.gd")
+
 
 func setup(radius: float) -> void:
 	var rng := RandomNumberGenerator.new()
@@ -14,17 +16,79 @@ func setup(radius: float) -> void:
 	_cylinder(Vector3(0, -0.51, 0), radius + 0.27, radius + 0.15, 0.96, basalt, 96)
 	_cylinder(Vector3(0, -2.35, 0), radius + 0.04, radius * 0.76, 3.0, stone, 48)
 	_build_paving(radius, rng)
+	_build_dais(basalt, stone, edge, bronze, glow)
 	_build_inlays(radius, bronze, turquoise)
 	_build_perimeter(radius, rng, basalt, stone, edge, bronze, glow)
 	_build_stars(radius, rng)
 	_build_dust(radius, rng)
 
 
+func _build_dais(basalt: Material, stone: Material, edge: Material, bronze: Material, glow: Material) -> void:
+	var r := Land.RIM
+	var w := Land.HALF
+	var h := Land.TOP
+	var body := _cylinder(Vector3.UP * (h * 0.5 - 0.035), r / cos(PI/8), r / cos(PI/8), h, basalt, 8)
+	body.rotation.y = PI / 8
+	var light_stone := _material(Color("3c5063"), 0.91)
+	var shades := [stone, light_stone, _material(Color("314558"), 0.89), _material(Color("2b424e"), 0.94)]
+	var tiles := [_surface(), _surface(), _surface(), _surface()]
+	var rim := _surface()
+	var trim := _surface()
+	for i in 8:
+		var angle := PI / 4 * i
+		var forward := _point(angle, 1)
+		var across := _point(angle + PI/2, 1)
+		for band in 5:
+			var n := band + 1
+			var inside := (band + 0.014) / 5.0
+			var outside := (n - 0.014) / 5.0
+			for j in n:
+				var a := forward * r + across * lerpf(-w, w, (j + 0.014) / n)
+				var b := forward * r + across * lerpf(-w, w, (j + 0.986) / n)
+				var surface: SurfaceTool = tiles[(i + j + band * 2) % 4]
+				_floor_triangle(surface, a * inside, a * outside, b * outside, h - 0.021)
+				_floor_triangle(surface, a * inside, b * inside, b * outside, h - 0.021)
+		var mid := forward * (r - 0.17)
+		_dash(trim, mid - across * (w - 0.07), mid + across * (w - 0.07), 0.055, h - 0.01)
+		var wall := Node3D.new()
+		add_child(wall)
+		wall.rotation.y = -angle
+		if i % 2:
+			_dash(rim, mid - across * 1.48, mid + across * 1.48, 0.044, h - 0.006)
+			_box(wall, Vector3(0, 0.12, -r), Vector3(w*2, 0.26, 0.28), edge)
+			_box(wall, Vector3(0, h-0.18, -r), Vector3(w*2, 0.21, 0.19), stone)
+			_box(wall, Vector3(0, h-0.34, -r), Vector3(w*2, 0.055, 0.08), bronze)
+			for j in [-1, 0, 1]:
+				_box(wall, Vector3(j*1.72, 0.7, -r), Vector3(0.39, 1.14, 0.34), edge)
+				var jewel := _box(wall, Vector3(j*1.72, 0.79, -r-0.18), Vector3(0.21, 0.21, 0.05), glow)
+				jewel.rotation.z = PI/4
+			continue
+		var slope := Node3D.new()
+		wall.add_child(slope)
+		slope.position = Vector3(0, h, -r)
+		slope.rotation.x = -atan(Land.SLOPE)
+		var length := Vector2(h, Land.FOOT - r).length()
+		_box(slope, Vector3(0, -0.94, -length/2), Vector3(w*2, 1.78, length), basalt)
+		for j in 8:
+			var z := -(j + 0.5) * length / 8
+			_box(slope, Vector3(0, -0.064, z), Vector3(w*2, 0.086, length/8-0.028), shades[1 + j % 2])
+		for side in [-1, 1]:
+			_box(slope, Vector3(side*(w-0.19), -0.015, -length/2), Vector3(0.085, 0.018, length), bronze)
+			_box(slope, Vector3(side*(w-0.33), -0.015, -length/2), Vector3(0.032, 0.018, length), glow)
+			for j in 3:
+				var mark := _box(slope, Vector3(side*0.41, -0.009, -length+0.46+j*0.43), Vector3(0.91, 0.018, 0.072), glow if j == 2 else bronze)
+				mark.rotation.y = side * 0.44
+	for i in 4:
+		_flat_mesh(tiles[i], shades[i])
+	_flat_mesh(trim, bronze)
+	_flat_mesh(rim, glow)
+
+
 func _build_inlays(radius: float, bronze: Material, turquoise: Material) -> void:
 	var gold := _surface()
 	var jade := _surface()
 	var seal := _surface()
-	var inlay_y := -0.012
+	var inlay_y := Land.TOP - 0.012
 	var seam_y := inlay_y + 0.003
 
 	# A split shield marks the center. Its broad silhouette survives the normal battle zoom.
@@ -42,6 +106,7 @@ func _build_inlays(radius: float, bronze: Material, turquoise: Material) -> void
 	]), 0.07, seam_y)
 	_arc(jade, 3.68, 0.105, 0, TAU, 120, inlay_y)
 	_arc(gold, 4.12, 0.047, 0, TAU, 120, inlay_y)
+	inlay_y = -0.012
 	_arc(jade, radius - 0.22, 0.22, 0, TAU, 192, inlay_y)
 	_arc(gold, radius - 0.54, 0.065, 0, TAU, 192, inlay_y)
 	_arc(jade, radius - 2.73, 0.045, 0, TAU, 192, inlay_y)
@@ -52,7 +117,6 @@ func _build_inlays(radius: float, bronze: Material, turquoise: Material) -> void
 		_arc(jade, 12.92, 0.066, angle - 0.18, angle + 0.18, 12, inlay_y)
 		_arc(gold, 13.16, 0.042, angle - 0.12, angle + 0.12, 8, inlay_y)
 		_arc(gold, radius - 0.9, 0.055, angle - 0.22, angle + 0.22, 15, inlay_y)
-		_rune(gold, jade, angle, 5.48, 0.85, sector)
 		_rune(gold, jade, angle + PI / 12.0, 10.1, 1.10, sector + 1)
 		_rune(gold, jade, angle, radius - 1.72, 0.92, sector)
 		for index in range(1, 6):
@@ -494,7 +558,3 @@ func _cylinder(position: Vector3, top: float, bottom: float, height: float, mate
 	cylinder.radial_segments = segments
 	cylinder.rings = 0
 	return _mesh(cylinder, position, material)
-
-
-
-

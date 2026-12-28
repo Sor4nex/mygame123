@@ -1,8 +1,13 @@
 extends Node
 
+const Land := preload("res://scripts/terrain.gd")
+
 const T := preload("res://scripts/tuning.gd")
 const View := preload("res://scripts/hero_view.gd")
-const PROTOCOL := 301
+const PROTOCOL := 407
+const WaveRun := preload("res://scripts/wave_run.gd")
+const Progress := preload("res://scripts/run_progress.gd")
+const ACTOR_FIELDS := 36
 const SNAPSHOT_INTERVAL := 1.0 / 20
 const CHUNK := 80
 const EFFECT_LIMIT := 160
@@ -22,6 +27,9 @@ var _remote_view: Node3D
 var _move := Vector3.ZERO
 var _aim := Vector3.FORWARD
 var _last_input := 0
+var _input_sequence := 0
+var _sent_move := Vector3.INF
+var _received_inputs := {}
 var _last_actions := {}
 var _epoch := 0
 var _sequence := 0
@@ -100,6 +108,7 @@ func _connected() -> void:
 	_hello.rpc_id(1, PROTOCOL)
 
 func _peer_left(id: int) -> void:
+	_received_inputs.erase(id)
 	if mode != "hosting":
 		return
 	if dedicated and id == first_id:
@@ -175,6 +184,9 @@ func restart() -> void:
 	if dedicated:
 		game.empowered = T.START_EMPOWERED
 	game.reset()
+	game.run.duo = has_guest()
+	if game.run_enabled and game.run.duo:
+		game.run.spawn(game.horde)
 	if not dedicated and not has_guest():
 		return
 	_epoch += 1
@@ -189,28 +201,45 @@ func restart() -> void:
 	game.ground = (Vector3.RIGHT if dedicated else Vector3.LEFT) * 2.0
 	if has_guest():
 		partner.fx = game.fx
+		partner.run_enabled = game.run_enabled
+		partner.run = game.run
+		partner.progress = Progress.new()
 		partner.empowered = T.START_EMPOWERED
 		partner._reset_actor()
 		partner.ground = -game.ground
 		partner._show_hero(0, false)
-		_round.rpc_id(guest_id, _epoch, game.count_index)
 	game._show_hero(0, false)
+	_send_round()
+
+func _send_round() -> void:
+	if has_guest():
+		_send_round_to(guest_id)
 	if dedicated and first_id != 0:
-		_round.rpc_id(first_id, _epoch, game.count_index)
+		_send_round_to(first_id)
+
+func _send_round_to(id: int) -> void:
+	_round.rpc_id(id, _epoch, game.count_index, game.run_enabled, game.run.duo, game.run.wave)
 
 @rpc("authority", "call_remote", "reliable", 0)
-func _round(epoch: int, count: int) -> void:
+func _round(epoch: int, count: int, campaign: bool, duo: bool, wave_index: int) -> void:
 	if mode != "connecting" and mode != "client":
 		return
 	_epoch = epoch
 	_actor_sequence = -1
+	_sent_move = Vector3.INF
 	_chunks.clear()
 	_own_state.clear()
 	_host_state.clear()
 	guest_id = multiplayer.get_unique_id()
 	game.count_index = clampi(count, 0, T.COUNTS.size() - 1)
 	game.empowered = T.START_EMPOWERED
+	game.run_enabled = campaign
 	game.reset()
+	game.run.duo = duo
+	game.run.wave = wave_index
+	game.run.remaining = game.run.duration()
+	if campaign and (duo or wave_index > 1):
+		game.run.spawn(game.horde)
 	game.ground = Vector3.RIGHT * 2.0
 	game._show_hero(0, false)
 	mode = "client"
@@ -218,13 +247,18 @@ func _round(epoch: int, count: int) -> void:
 		_remote_view = View.new()
 		add_child(_remote_view)
 		_remote_view.setup()
-	_remote_position = Vector3.LEFT * 2.0
+	_remote_position = Land.surface(Vector3.LEFT * 2.0)
 	_remote_view.position = _remote_position
 	status_changed.emit("Подключено · ожидание снимка")
 
 func send_input(move: Vector3, direction: Vector3) -> void:
 	if mode == "client":
-		_input_state.rpc_id(1, _epoch, move, direction)
+		_input_sequence += 1
+		if not move.is_equal_approx(_sent_move) or not _sent_move.is_finite():
+			_sent_move = move
+			_input_edge.rpc_id(1, _epoch, _input_sequence, move, direction)
+		else:
+			_input_state.rpc_id(1, _epoch, _input_sequence, move, direction)
 
 func local_actions(action: int, direction: Vector3, movement: Vector3) -> void:
 	if mode == "client":
@@ -233,11 +267,20 @@ func local_actions(action: int, direction: Vector3, movement: Vector3) -> void:
 func _flat(value: Vector3) -> Vector3:
 	return Vector3(clampf(value.x, -1.0, 1.0), 0, clampf(value.z, -1.0, 1.0)).limit_length()
 
-@rpc("any_peer", "call_remote", "unreliable_ordered", 1)
-func _input_state(epoch: int, move: Vector3, direction: Vector3) -> void:
-	var sender := multiplayer.get_remote_sender_id()
+@rpc("any_peer", "call_remote", "unreliable", 2)
+func _input_state(epoch: int, sequence: int, move: Vector3, direction: Vector3) -> void:
+	_accept_input(multiplayer.get_remote_sender_id(), epoch, sequence, move, direction)
+
+@rpc("any_peer", "call_remote", "reliable", 1)
+func _input_edge(epoch: int, sequence: int, move: Vector3, direction: Vector3) -> void:
+	_accept_input(multiplayer.get_remote_sender_id(), epoch, sequence, move, direction)
+
+func _accept_input(sender: int, epoch: int, sequence: int, move: Vector3, direction: Vector3) -> void:
 	if not _authorized(sender, epoch) or not move.is_finite() or not direction.is_finite():
 		return
+	if sequence <= int(_received_inputs.get(sender, -1)):
+		return
+	_received_inputs[sender] = sequence
 	var heading := _flat(direction)
 	var now := Time.get_ticks_msec()
 	if sender == first_id:
@@ -259,7 +302,7 @@ func _authorized(sender: int, epoch: int) -> bool:
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _action(epoch: int, action: int, direction: Vector3, movement: Vector3) -> void:
 	var sender := multiplayer.get_remote_sender_id()
-	if not _authorized(sender, epoch) or action < 1 or action > 6:
+	if not _authorized(sender, epoch) or action < 1 or action > 10:
 		return
 	if not direction.is_finite() or not movement.is_finite():
 		return
@@ -269,9 +312,17 @@ func _action(epoch: int, action: int, direction: Vector3, movement: Vector3) -> 
 		return
 	_last_actions[key] = now
 	var actor = game if sender == first_id else partner
+	if action >= 7 and action <= 9:
+		if direction.x >= 0 and direction.x <= 16:
+			actor.choose_perk(action - 7, int(direction.x))
+		return
 	if action == 6:
-		if dedicated and actor.hp <= 0 and (not has_guest() or (game.hp <= 0 and partner.hp <= 0)):
+		var finished: bool = game.run_enabled and game.run.phase >= WaveRun.VICTORY
+		var fallen: bool = actor.hp <= 0 and (not has_guest() or (game.hp <= 0 and partner.hp <= 0))
+		if dedicated and (finished or fallen):
 			restart()
+		return
+	if game.run_enabled and (not game.in_fight() or action == 5):
 		return
 	var heading := _flat(direction)
 	if not heading.is_zero_approx():
@@ -285,6 +336,7 @@ func _action(epoch: int, action: int, direction: Vector3, movement: Vector3) -> 
 		3: actor.jump()
 		4: actor.evade(_flat(movement))
 		5: actor.empowered = not actor.empowered
+		10: actor.combat.switch_style()
 
 func _local_move() -> Vector3:
 	if game._test or (game.online_menu and game.online_menu.opened) or not DisplayServer.window_is_focused():
@@ -315,7 +367,7 @@ func tick(dt: float) -> void:
 	game.started = game.started or (paired and partner.started) or not local_move.is_zero_approx() or not guest_move.is_zero_approx()
 	if paired:
 		partner.started = game.started
-	if game.started:
+	if game.started and game.in_fight():
 		var first: bool = game.hp > 0 and game._step_actor(dt, local_move)
 		var guest_alive: bool = paired and partner.hp > 0
 		var second: bool = guest_alive and partner._step_actor(dt, guest_move)
@@ -325,11 +377,17 @@ func tick(dt: float) -> void:
 			game._apply_damage(damage)
 			if paired:
 				partner._apply_damage(game.horde.second_damage)
-		elif dedicated:
+		elif dedicated and not game.run_enabled:
 			if _restart_at == 0:
 				_restart_at = now + 5000
 			elif now >= _restart_at:
 				restart()
+	if game.advance_run(dt, partner if paired else null):
+		_epoch += 1
+		_effects.clear()
+		_send_round()
+	if game.run_enabled and game.run.phase != WaveRun.FIGHT:
+		game.horde.rest(dt)
 	if not dedicated:
 		game.fx.step(dt)
 		_follow(dt)
@@ -352,7 +410,7 @@ func teammate() -> Dictionary:
 	if mode == "client" and not _host_state.is_empty() and _host_state[9] >= 0:
 		return {"position": _remote_position, "hp": int(_host_state[7])}
 	if has_guest():
-		return {"position": partner.ground + Vector3.UP * partner.height, "hp": partner.hp}
+		return {"position": Land.surface(partner.ground) + Vector3.UP * partner.height, "hp": partner.hp}
 	return {}
 
 func _travel(actor) -> Vector3:
@@ -370,17 +428,22 @@ func _actor_state(actor) -> PackedFloat32Array:
 	var move := _travel(actor)
 	return PackedFloat32Array([
 		actor.ground.x, actor.ground.z, actor.height, look.x, look.z, move.x, move.z,
-		actor.hp, actor.combat.swing, actor.combat.combo, actor.spin, actor.impact, float(actor.diving),
+		actor.hp, actor.combat.swing, actor.combat.combo+actor.combat.style*3, actor.spin, actor.impact, float(actor.diving),
 		float(actor.jumping), float(actor.dash > 0), float(actor.empowered), float(actor.combat.charged),
 		actor.dash_cd, actor.jump_cd, actor.combat.ring_cd, actor.combat.cooldown,
-		actor.combat.last, actor.combat.total, actor.combat.best
+		actor.combat.last, actor.combat.total, actor.combat.best,
+		actor.progress.xp, actor.progress.kills, actor.progress.level, actor.progress.pending, actor.progress.offer_id,
+		actor.progress.choices[0] if actor.progress.choices.size() > 0 else -1,
+		actor.progress.choices[1] if actor.progress.choices.size() > 1 else -1,
+		actor.progress.choices[2] if actor.progress.choices.size() > 2 else -1,
+		actor.progress.ranks[0], actor.progress.ranks[1], actor.progress.ranks[2], actor.progress.ranks[3]
 	])
 
 func _send_snapshot() -> void:
 	_sequence += 1
 	var first := _actor_state(game)
 	var second := PackedFloat32Array()
-	second.resize(24)
+	second.resize(ACTOR_FIELDS)
 	second[9] = -1.0
 	if has_guest():
 		second = _actor_state(partner)
@@ -390,25 +453,42 @@ func _send_snapshot() -> void:
 	_effects.clear()
 
 func _send_to(recipient: int, other: PackedFloat32Array, own: PackedFloat32Array) -> void:
-	_actors.rpc_id(recipient, _epoch, _sequence, other, own, game.horde.living, game.started)
+	_actors.rpc_id(recipient, _epoch, _sequence, other, own, game.horde.living, game.started, game.run.phase, game.run.remaining, game.run.countdown)
 	for start in range(0, game.horde.positions.size(), CHUNK):
 		_crowd.rpc_id(recipient, _epoch, _sequence, start, game.horde.pack_chunk(start, CHUNK))
 	for start in range(0, _effects.size(), 7 * 30):
-		_fx_packet.rpc_id(recipient, _epoch, _effects.slice(start, start + 7 * 30))
+		_fx_packet.rpc_id(recipient, _epoch, recipient == guest_id, _effects.slice(start, start + 7 * 30))
 
 @rpc("authority", "call_remote", "unreliable_ordered", 1)
-func _actors(epoch: int, sequence: int, first: PackedFloat32Array, second: PackedFloat32Array, living: int, started: bool) -> void:
-	if mode != "client" or epoch != _epoch or sequence <= _actor_sequence or first.size() != 24 or second.size() != 24:
+func _actors(epoch: int, sequence: int, first: PackedFloat32Array, second: PackedFloat32Array, living: int, started: bool, phase: int, remaining: float, countdown: bool) -> void:
+	if mode != "client" or epoch != _epoch or sequence <= _actor_sequence or first.size() != ACTOR_FIELDS or second.size() != ACTOR_FIELDS:
 		return
 	if _actor_sequence == -1:
 		game.ground = Vector3(second[0], 0, second[1])
-		_remote_position = Vector3(first[0], first[2], first[1])
+		_remote_position = _world_position(first)
 		status_changed.emit("Подключено · 2/2" if first[9] >= 0 else "Подключено · 1/2 · ждём друга")
 	_actor_sequence = sequence
 	_host_state = first
 	_own_state = second
 	game.horde.living = living
 	game.started = started
+	game.run.phase = phase
+	game.run.remaining = remaining
+	game.run.countdown = countdown
+	if game.run_enabled:
+		game.horde.visible = phase == WaveRun.FIGHT or phase == WaveRun.DEFEAT
+	game.progress.xp = int(second[24])
+	game.progress.kills = int(second[25])
+	game.progress.level = int(second[26])
+	game.progress.pending = int(second[27])
+	game.progress.offer_id = int(second[28])
+	game.progress.choices.clear()
+	for i in range(29, 32):
+		if second[i] >= 0:
+			game.progress.choices.append(int(second[i]))
+	for i in 4:
+		game.progress.ranks[i] = int(second[32 + i])
+	game._apply_perks()
 
 @rpc("authority", "call_remote", "unreliable", 2)
 func _crowd(epoch: int, sequence: int, start: int, data: PackedByteArray) -> void:
@@ -430,8 +510,11 @@ func _client_tick(dt: float) -> void:
 		game.pain = 0.24
 	game.pain = maxf(0, game.pain - dt)
 	game.hp = int(state[7])
-	game.height = state[2]
+	# The ground sample and jump offset must refer to the same horizontal point.
+	var feet_y := _world_position(state).y
+	game.height = maxf(0.0, feet_y - Land.elevation(game.ground)) if state[13] else 0.0
 	game.combat.swing = state[8]
+	game.combat.style = 1 if state[9]>=3 else 0
 	game.combat.facing = Vector3(state[3], 0, state[4])
 	game.jumping = bool(state[13])
 	game.empowered = bool(state[15])
@@ -447,32 +530,38 @@ func _client_tick(dt: float) -> void:
 	game.combat.best = int(state[23])
 	_follow(dt)
 	var facing: Vector3 = game.combat.facing if state[8] >= 0 else game.aim
-	_draw_view(game.hero, state, game.ground + Vector3.UP * game.height, facing, dt)
+	_draw_view(game.hero, state, Land.surface(game.ground) + Vector3.UP * game.height, facing, dt)
 	var other := _host_state
-	_remote_position = _remote_position.lerp(Vector3(other[0], other[2], other[1]), blend)
+	_remote_position = _remote_position.lerp(_world_position(other), blend)
+	_remote_position.y = maxf(_remote_position.y, Land.elevation(_remote_position))
 	_draw_view(_remote_view, other, _remote_position, Vector3(other[3], 0, other[4]), dt)
+
+func _world_position(state: PackedFloat32Array) -> Vector3:
+	return Land.surface(Vector3(state[0], 0, state[1])) + Vector3.UP * state[2]
 
 func _draw_view(view, state: PackedFloat32Array, at: Vector3, facing: Vector3, dt: float) -> void:
 	view.visible = state[7] > 0
 	view.position = at
 	view.rotation.y = atan2(-facing.x, -facing.z)
-	view.combo = int(state[9])
+	view.combo = maxi(0, int(state[9]))%3
+	view.style = 1 if state[9]>=3 else 0
+	view.reach_scale = 1.0 + 0.1 * state[32]
 	var move := Vector3(state[5], 0, state[6])
 	var swing := 1.0 if state[11] > 0 else state[8]
 	view.pose(dt, move.length_squared() > 0.0001, bool(state[13]), swing,
 		bool(state[16] if state[8] >= 0 else state[15]), state[11] > 0 or bool(state[12]),
-		1.0 - state[10] / 0.27 if state[10] > 0 else -1.0, bool(state[14]), move.rotated(Vector3.UP, -view.rotation.y))
+		swing if state[10] > 0 else -1.0, bool(state[14]), move.rotated(Vector3.UP, -view.rotation.y))
 
 func queue_effect(kind: int, at: Vector3, dir: Vector3, value: float) -> void:
 	if _effects.size() >= EFFECT_LIMIT * 7:
-		if kind != 2 and kind != 3 and kind != 4:
+		if absi(kind) not in [2, 3, 4]:
 			_effects = _effects.slice(7)
 		else:
 			return
 	_effects.append_array(PackedFloat32Array([kind, at.x, at.y, at.z, dir.x, dir.z, value]))
 
 @rpc("authority", "call_remote", "unreliable", 2)
-func _fx_packet(epoch: int, data: PackedFloat32Array) -> void:
+func _fx_packet(epoch: int, guest_slot: bool, data: PackedFloat32Array) -> void:
 	if mode != "client" or epoch != _epoch:
 		return
 	var impact_sound := ""
@@ -480,21 +569,32 @@ func _fx_packet(epoch: int, data: PackedFloat32Array) -> void:
 		var at := Vector3(data[i+1], data[i+2], data[i+3])
 		var dir := Vector3(data[i+4], 0, data[i+5])
 		var value := data[i+6]
-		match int(data[i]):
+		# Sign marks the attacker's slot. On a dedicated server either slot is remote.
+		var own := (data[i] < 0) == guest_slot
+		match absi(int(data[i])):
 			1: game.fx.wave(at, dir, T.WAVE_RADIUS, T.WAVE_TIME)
 			2:
-				game.fx.wound(at, dir)
+				game.fx.wound(at, dir, bool(value))
 				impact_sound = "armor"
 			3:
-				game.fx.burst(at, dir, bool(value))
+				var flags := int(value)
+				game.fx.burst(at, dir, bool(flags & 1), game.hero if own else _remote_view, bool(flags & 2), bool(flags & 4))
 				impact_sound = "crack"
 			4:
 				game.fx.explosion(at, T.BLAST_RADIUS, int(value))
 				impact_sound = "blast"
 			5:
-				game.fx.ring(at, T.SLAM_RADIUS if value else T.RING_RADIUS, bool(value))
-				impact_sound = "land" if value else "vortex"
+				if own:
+					game.rig.shake = T.SHAKE
+				game.fx.ring(at, absf(value), value > 0)
+				impact_sound = "land" if value > 0 else "vortex"
 			6: game.fx.jump(at)
+			9:
+				if own:
+					game.rig.kick(dir, value)
+			10: game.audio.play("wind", value)
+			8:
+				game.fx.wave(Vector3(at.x, 0, at.z), dir, value, T.WAVE_TIME, at.y)
 			7:
 				game.fx.dash(at, dir, value)
 				impact_sound = "dash"

@@ -33,6 +33,7 @@ func frames(n: int) -> void:
 
 func run() -> void:
 	game = load("res://main.tscn").instantiate()
+	game.run_enabled = false
 	root.add_child(game)
 	game.set_physics_process(false)
 	if game.combat == null:
@@ -72,7 +73,8 @@ func _camera_and_buttons() -> void:
 	frames(25)
 	check(game.horde.alive[0] == 0 and game.horde.alive[1] == 1, "hit follows camera-relative cursor")
 	mouse(MOUSE_BUTTON_RIGHT, cursor)
-	frames(4)
+	# The whirlwind is a real blade sweep over SPIN_TIME, so the target behind falls mid-spin.
+	frames(14)
 	check(game.spin > 0 and game.combat.ring_cd > 0 and game.horde.alive[1] == 0, "right button spin")
 	press(KEY_F1)
 	press(KEY_F2)
@@ -188,7 +190,7 @@ func _combo() -> void:
 			break
 		frames(1)
 	press(KEY_SPACE)
-	check(game.jumping and game.combat.cooldown > 0.0, "jump accepted immediately after swing")
+	check(game.jumping and game.jump_cd > 0.0, "jump accepted immediately after swing")
 	frames(20)
 	check(game.height > 1.5, "Space raises hero")
 	mouse(MOUSE_BUTTON_LEFT, cursor)

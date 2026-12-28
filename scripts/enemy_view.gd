@@ -1,17 +1,22 @@
 extends MultiMeshInstance3D
 
+const Land := preload("res://scripts/terrain.gd")
+
 const T = preload("res://scripts/tuning.gd")
 const BUFFER_STRIDE := 16
 const HIDDEN_Y := -8.0
-const DEATH_VISIBLE_TIME := 0.16
+const DEATH_VISIBLE_TIME := 0.48
 
 var _armored := MultiMeshInstance3D.new()
 var _grunt_buffer := PackedFloat32Array()
 var _heavy_buffer := PackedFloat32Array()
 
 
-func setup(count: int, arena_radius: float) -> void:
-	var heavy_count := floori(count / 4.0)
+var _armor_interval := 4
+
+func setup(count: int, arena_radius: float, armor_interval := 4) -> void:
+	_armor_interval = armor_interval
+	var heavy_count := floori(count / float(_armor_interval))
 	var grunt_count := count - heavy_count
 	var material := _make_material()
 	multimesh = _make_batch(grunt_count, arena_radius, _make_zombie(material, false))
@@ -29,7 +34,7 @@ func _make_batch(count: int, arena_radius: float, mesh: ArrayMesh) -> MultiMesh:
 	instances.mesh = mesh
 	instances.instance_count = count
 	var border := arena_radius + 3.0
-	instances.custom_aabb = AABB(Vector3(-border, -0.5, -border), Vector3(border * 2.0, 3.0, border * 2.0))
+	instances.custom_aabb = AABB(Vector3(-border, -0.5, -border), Vector3(border * 2.0, 5.5, border * 2.0))
 	return instances
 
 
@@ -66,9 +71,9 @@ func _render_batch(
 	var gait := 6.8 if armored else 8.7
 	var death_duration := minf(death_animation, DEATH_VISIBLE_TIME)
 	for slot in count:
-		var i := slot * 4 + 3 if armored else slot + floori(slot / 3.0)
+		var i := slot * _armor_interval + _armor_interval - 1 if armored else slot + floori(slot / float(maxi(1, _armor_interval - 1)))
 		var offset := slot * BUFFER_STRIDE
-		var point := positions[i]
+		var point := Land.surface(positions[i])
 		var phase := fposmod(elapsed * gait + float(i) * 1.77, TAU)
 		var scale_factor := 0.88 + float(i % 13) * 0.019
 		var tilt := 0.0
@@ -82,10 +87,10 @@ func _render_batch(
 				point.y = HIDDEN_Y
 			else:
 				var flight := 1.0 - pow(1.0 - progress, 2.0)
-				point += recoil[i] * flight * 1.16
-				point.y += sin(progress * PI) * 0.34
-				scale_factor *= 1.0 - smoothstep(0.23, 1.0, progress)
-				tilt = -flight * 1.34
+				point += recoil[i] * flight * 0.78
+				point.y += sin(progress * PI) * 0.14
+				scale_factor *= 1.0 - smoothstep(0.58, 1.0, progress)
+				tilt = -flight * 0.36
 				phase = 0.0
 		elif stun[i] > 0.0:
 			var remaining := stun[i] / hit_stun
@@ -118,6 +123,7 @@ func _render_batch(
 
 # UV encodes the limb and material group for the shared instancing shader.
 const TRUNK := 0
+const PELVIS := 5
 const ARM_LEFT := 1
 const LEG_LEFT := 3
 const CLOTH := 0
@@ -149,10 +155,13 @@ func _make_zombie(material: ShaderMaterial, armored: bool) -> ArrayMesh:
 	var trim := Color("655044")
 
 	# The body is pitched forward over the knees, with a lowered head and square jaw.
-	_segment(mesh, Vector3(0, 0.81, -0.035), Vector3(0, 1.40, 0.065),
-		0.19, 0.258, shirt, TRUNK, CLOTH, armored)
-	_part(mesh, box, Vector3(0, 0.855, -0.08), Vector3(0.35, 0.23, 0.255), dark_cloth, TRUNK, CLOTH, armored)
-	_part(mesh, box, Vector3(0, 0.945, -0.07), Vector3(0.362, 0.07, 0.29), leather, TRUNK, DETAIL, armored)
+	# Separate capped solids at the belt so no triangle stretches across a cut.
+	_segment(mesh, Vector3(0, 0.81, -0.035), Vector3(0, 0.98, -0.006),
+		0.19, 0.21, shirt, PELVIS, CLOTH, armored)
+	_segment(mesh, Vector3(0, 0.98, -0.006), Vector3(0, 1.40, 0.065),
+		0.21, 0.258, shirt, TRUNK, CLOTH, armored)
+	_part(mesh, box, Vector3(0, 0.855, -0.08), Vector3(0.35, 0.23, 0.255), dark_cloth, PELVIS, CLOTH, armored)
+	_part(mesh, box, Vector3(0, 0.945, -0.07), Vector3(0.362, 0.07, 0.29), leather, PELVIS, DETAIL, armored)
 	_segment(mesh, Vector3(0, 1.37, 0.073), Vector3(0.02, 1.54, 0.15),
 		0.073, 0.077, shadow_skin, TRUNK, SKIN, armored)
 	_part(mesh, skull, Vector3(0.02, 1.575, 0.165), Vector3(0.123, 0.166, 0.111), skin, TRUNK, SKIN, armored)
@@ -181,7 +190,7 @@ func _make_zombie(material: ShaderMaterial, armored: bool) -> ArrayMesh:
 		for index in range(3):
 			var x := -0.17 + float(index) * 0.12
 			_patch(mesh, Vector3(x, 0.923, 0.075), Vector3(x + 0.12, 0.94, 0.085),
-				Vector3(x + 0.023, 0.80 - 0.032 * (index % 2), 0.094), shirt, TRUNK, CLOTH, armored)
+				Vector3(x + 0.023, 0.80 - 0.032 * (index % 2), 0.094), shirt, PELVIS, CLOTH, armored)
 
 	for index in range(2):
 		var s := float(index * 2 - 1)
@@ -309,13 +318,29 @@ void vertex() {
 	float move = 1.0 - step(0.001, abs(impact_state));
 	float cycle = sin(phase) * side;
 	float h = mix(1.0, 1.19, heavy);
-	if (limb >= 3.0) {
+	if (impact_state < 0.0) {
+		float t = clamp(-1.0-impact_state, 0.0, 1.0);
+		float flight = 1.0 - (1.0-t)*(1.0-t);
+		float twist = mix(-1.0, 1.0, step(0.5, variation));
+		if (limb < 3.0) {
+			float pitch = -flight * (1.6 + variation);
+			vec2 hinge = vec2(1.23*h, 0.0);
+			VERTEX.yz = turn(VERTEX.yz - hinge, pitch) + hinge;
+			NORMAL.yz = turn(NORMAL.yz, pitch);
+			VERTEX.x += twist * flight * 0.64;
+			VERTEX.y += t*(3.25-4.1*t);
+			VERTEX.z -= flight * (0.9 + variation * 0.6);
+		} else {
+			VERTEX.x -= twist * flight * 0.25;
+			VERTEX.y *= 1.0 - 0.67 * t;
+		}
+	} else if (limb >= 3.0 && limb < 5.0) {
 		vec2 hip = vec2(0.82 * h, -0.07);
 		float stride = cycle * mix(0.29, 0.20, heavy) * move;
 		VERTEX.yz = turn(VERTEX.yz - hip, stride) + hip;
 		NORMAL.yz = turn(NORMAL.yz, stride);
 		VERTEX.y += max(cycle, 0.0) * (1.0 - smoothstep(0.1, 0.81 * h, VERTEX.y)) * 0.064 * move;
-	} else if (limb > 0.5) {
+	} else if (limb > 0.5 && limb < 3.0) {
 		vec2 shoulder = vec2(1.32 * h, 0.09);
 		float arm_swing = (cycle * 0.16 + sin(phase * 2.0 + side) * 0.045) * move;
 		VERTEX.yz = turn(VERTEX.yz - shoulder, arm_swing) + shoulder;
@@ -366,15 +391,16 @@ void fragment() {
 		float death = clamp(-1.0 - impact_state, 0.0, 1.0);
 		vec3 shard = floor(model_position * 7.0 + vec3(0.0, variation, variation * 2.0));
 		float chip = fract(sin(dot(shard, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
-		float collapse = smoothstep(0.21, 0.94, death);
+		float collapse = smoothstep(0.51, 0.99, death);
 		if (chip < collapse) {
 			discard;
 		}
-		float spark = 1.0 - smoothstep(0.10, 0.53, death);
-		float ash = smoothstep(0.17, 0.74, death);
+		float spark = 1.0 - smoothstep(0.035, 0.24, death);
+		float ash = smoothstep(0.44, 0.92, death);
 		vec3 ember = vec3(0.53, 0.047, 0.031);
 		base = mix(base, ember, spark * 0.64) * mix(0.78, 0.14, ash);
-		glow = ember * (spark * 0.50 + (1.0 - ash) * 0.07);
+		float cut = 1.0 - smoothstep(0.02, 0.11, abs(p.y - mix(0.98, 1.166, step(8.0, UV.x))));
+		glow = vec3(1.0, 0.74, 0.55) * spark * 0.69 + ember * cut * (1.0-ash);
 	} else if (impact_state > 0.0) {
 		float edge = 1.0 - clamp(dot(normalize(NORMAL), normalize(VIEW)), 0.0, 1.0);
 		float rim = smoothstep(0.34, 0.87, edge) * impact_state * (1.0 - eye);

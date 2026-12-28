@@ -1,14 +1,17 @@
 extends Node3D
 
+const Land := preload("res://scripts/terrain.gd")
+
 const EnemyView = preload("res://scripts/enemy_view.gd")
 const T = preload("res://scripts/tuning.gd")
 const CELL_SIZE := 1.15
 const SEPARATION_RADIUS := 0.98
 const HERO_CLEARANCE := 0.72
 const CONTACT_RADIUS := 0.85
+const CONTACT_HEIGHT := 0.65
 const CONTACT_COOLDOWN := 0.6
 const RESPAWN_TIME := 4.0
-const DEATH_ANIMATION := 0.28
+const DEATH_ANIMATION := 0.48
 const HIT_STUN := 0.28
 const MOVE_RESPONSE := 0.14
 const TURN_RESPONSE := 0.14
@@ -21,6 +24,8 @@ var health := PackedInt32Array()
 var heavy := PackedByteArray()
 var living := 0
 var second_damage := 0
+var _armor_interval := 4
+var _respawns_enabled := true
 
 var _next_positions := PackedVector3Array()
 var _velocities := PackedVector3Array()
@@ -43,9 +48,12 @@ var _rng := RandomNumberGenerator.new()
 var _view: EnemyView
 
 
-func setup(count: int, arena_radius: float, speed: float, fixed_seed: int = 0) -> void:
+func setup(count: int, arena_radius: float, speed: float, fixed_seed: int = 0, armor_interval := 4, spread_spawn := false) -> void:
 	_arena_radius = arena_radius
 	_speed = speed
+	_armor_interval = maxi(1, armor_interval)
+	_respawns_enabled = true
+	show()
 	_living_reset(count)
 	_grid_side = ceili(_arena_radius * 2.0 / CELL_SIZE) + 1
 	_cell_heads.resize(_grid_side * _grid_side)
@@ -56,7 +64,9 @@ func setup(count: int, arena_radius: float, speed: float, fixed_seed: int = 0) -
 	for i in count:
 		var angle := _rng.randf_range(-PI, PI)
 		var radius := _rng.randf_range(minf(7.5, _arena_radius), _arena_radius * 0.95)
-		if i < int(count * 0.55):
+		if spread_spawn:
+			radius = _rng.randf_range(_arena_radius * 0.60, _arena_radius * 0.94)
+		elif i < int(count * 0.55):
 			angle = _rng.randf_range(-0.88, 0.88)
 			radius = _rng.randf_range(minf(6.0, _arena_radius), minf(14.0, _arena_radius))
 		positions[i] = Vector3(sin(angle), 0.0, -cos(angle)) * radius
@@ -68,7 +78,7 @@ func setup(count: int, arena_radius: float, speed: float, fixed_seed: int = 0) -
 		_view.queue_free()
 	_view = EnemyView.new()
 	add_child(_view)
-	_view.setup(count, _arena_radius)
+	_view.setup(count, _arena_radius, _armor_interval)
 	refresh()
 
 
@@ -84,7 +94,7 @@ func _living_reset(count: int) -> void:
 	health.resize(count)
 	heavy.resize(count)
 	for i in count:
-		heavy[i] = int(i % 4 == 3)
+		heavy[i] = int(i % _armor_interval == _armor_interval - 1)
 		health[i] = T.HEAVY_HP if heavy[i] else T.GRUNT_HP
 	living = count
 	_respawn.resize(count)
@@ -116,17 +126,24 @@ func step(delta: float, first: Vector3, vulnerable: bool, second := Vector3.INF,
 	var damage := 0
 	var move_weight := 1.0 - exp(-delta / MOVE_RESPONSE)
 	var turn_weight := 1.0 - exp(-delta / TURN_RESPONSE)
+	var first_floor := Land.elevation(first)
+	var second_floor := Land.elevation(second)
 	for i in positions.size():
 		if alive[i] == 0:
 			continue
 		var position_i := positions[i]
 		var hero := first
+		var hero_floor := first_floor
 		if second_active and (not first_active or position_i.distance_squared_to(second) < position_i.distance_squared_to(first)):
 			hero = second
-		var to_hero := hero - position_i
+			hero_floor = second_floor
+		var waypoint := Land.pursuit(position_i, hero)
+		var to_hero := waypoint - position_i
 		var distance := to_hero.length()
 		var chase := to_hero / maxf(distance, 0.001)
 		var staggered := _stun[i] > 0.000001
+		# A hero directly below a ledge must leave room for the enemy to step off it.
+		var same_level := absf(Land.elevation(position_i) - hero_floor) < CONTACT_HEIGHT
 		var movement: Vector3
 		if staggered:
 			var start := _stun[i] / HIT_STUN
@@ -134,7 +151,7 @@ func step(delta: float, first: Vector3, vulnerable: bool, second := Vector3.INF,
 			var finish := _stun[i] / HIT_STUN
 			movement = _recoil[i] * _push[i] * (start * start - finish * finish)
 		else:
-			var approach := clampf((distance - HERO_CLEARANCE) / 0.48, 0.0, 1.0)
+			var approach := clampf((distance - HERO_CLEARANCE) / 0.48, 0.0, 1.0) if waypoint == hero and same_level else 1.0
 			var steering := (chase * approach + _separation(i, position_i) * 1.45).limit_length(1.0)
 			var pace := 0.87 + float(i % 11) * 0.026
 			if heavy[i] != 0:
@@ -150,7 +167,7 @@ func step(delta: float, first: Vector3, vulnerable: bool, second := Vector3.INF,
 			next = normal * _arena_radius
 			_velocities[i] -= normal * maxf(0.0, _velocities[i].dot(normal))
 		var from_hero := next - hero
-		if from_hero.length_squared() < HERO_CLEARANCE * HERO_CLEARANCE:
+		if same_level and from_hero.length_squared() < HERO_CLEARANCE * HERO_CLEARANCE:
 			var outward := from_hero.normalized()
 			if outward.is_zero_approx():
 				outward = -chase if distance > 0.001 else Vector3.RIGHT.rotated(Vector3.UP, float(i) * 2.4)
@@ -162,14 +179,15 @@ func step(delta: float, first: Vector3, vulnerable: bool, second := Vector3.INF,
 				next = (hero + wall_slide * (HERO_CLEARANCE + 0.002)).limit_length(_arena_radius)
 			var normal := (next - hero).normalized()
 			_velocities[i] -= normal * minf(0.0, _velocities[i].dot(normal))
+		next = Land.slide(position_i, next)
 		_next_positions[i] = next
 		if not staggered and distance > 0.15:
 			_headings[i] = lerp_angle(_headings[i], atan2(chase.x, chase.z), turn_weight)
 		if not staggered:
-			if first_active and vulnerable and _contact_wait <= 0.0 and next.distance_squared_to(first) <= CONTACT_RADIUS * CONTACT_RADIUS:
+			if first_active and vulnerable and _contact_wait <= 0.0 and _touches(next, first):
 				damage = 7
 				_contact_wait = CONTACT_COOLDOWN
-			if second_active and second_vulnerable and _second_contact_wait <= 0.0 and next.distance_squared_to(second) <= CONTACT_RADIUS * CONTACT_RADIUS:
+			if second_active and second_vulnerable and _second_contact_wait <= 0.0 and _touches(next, second):
 				second_damage = 7
 				_second_contact_wait = CONTACT_COOLDOWN
 
@@ -179,6 +197,9 @@ func step(delta: float, first: Vector3, vulnerable: bool, second := Vector3.INF,
 	refresh()
 	return damage
 
+
+func _touches(p: Vector3, hero: Vector3) -> bool:
+	return p.distance_squared_to(hero) <= CONTACT_RADIUS * CONTACT_RADIUS and absf(Land.elevation(p) - Land.elevation(hero)) < CONTACT_HEIGHT
 
 func hit(i: int, direction: Vector3, damage: int, push: float) -> bool:
 	if i < 0 or i >= alive.size() or alive[i] == 0 or damage <= 0:
@@ -223,6 +244,20 @@ func refresh() -> void:
 		_view.render(positions, alive, health, _headings, _respawn, _recoil, _stun,
 			_elapsed, RESPAWN_TIME, DEATH_ANIMATION, HIT_STUN)
 
+
+func clear_arena() -> void:
+	_respawns_enabled = false
+	living = 0
+	alive.fill(0)
+	health.fill(0)
+	_respawn.fill(0.0)
+	_stun.fill(0.0)
+	hide()
+
+func rest(dt: float) -> void:
+	_elapsed += dt
+	_tick_respawns(dt)
+	refresh()
 
 func pack_chunk(start: int, limit: int) -> PackedByteArray:
 	var data := PackedByteArray()
@@ -304,8 +339,8 @@ func _tick_respawns(delta: float) -> void:
 	for i in positions.size():
 		if alive[i] != 0:
 			continue
-		_respawn[i] -= delta
-		if _respawn[i] > 0.0:
+		_respawn[i] = maxf(0.0, _respawn[i] - delta)
+		if _respawn[i] > 0.0 or not _respawns_enabled:
 			continue
 		var angle := _rng.randf_range(-PI, PI)
 		var radius := _arena_radius * _rng.randf_range(0.91, 0.99)

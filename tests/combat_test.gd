@@ -88,41 +88,57 @@ func _grid() -> void:
 
 
 func _sector() -> void:
-	var close_left := _at_angle(Vector3.FORWARD, 83.0, T.REACH, -0.12)
-	var close_right := _at_angle(Vector3.FORWARD, -83.0, T.REACH, -0.12)
-	var outside_angle := Vector3.FORWARD.rotated(Vector3.UP, deg_to_rad(87)) * 3.0
-	var outside_side := _at_angle(Vector3.FORWARD, 83.0, T.REACH, 0.12)
+	# The blade follows the baked katana poses: roughly 70 degrees to the left and
+	# 60 to the right, reaching about 2.2 m forward for grunts. The wave keeps the
+	# 170 degree ellipse checked in _rotated_bounds.
+	var close_left := _polar(Vector3.FORWARD, 50.0, 1.3)
+	var close_right := _polar(Vector3.FORWARD, -30.0, 1.2)
+	var outside_angle := _polar(Vector3.FORWARD, 100.0, 1.5)
+	var outside_side := _polar(Vector3.FORWARD, 0.0, 2.8)
 	var combat := _combat_at([close_left, close_right, outside_angle, Vector3.BACK * 2.0,
-		outside_side, Vector3.FORWARD * (T.REACH + 0.5)])
+		outside_side, _polar(Vector3.FORWARD, 0.0, 2.2)])
 	combat.strike(Vector3.ZERO, Vector3.FORWARD, false)
 	_advance(combat)
 	check(combat.total == 3 and enemies.alive[0] == 0 and enemies.alive[1] == 0 and enemies.alive[5] == 0,
-		"blade reaches both edges of the 170 degree sector and extends farther forward")
+		"blade sweeps both sides of its arc and reaches past the old ellipse")
 	check(enemies.health[2] == T.GRUNT_HP and enemies.health[4] == T.GRUNT_HP,
-		"blade misses outside the real polar angle or lateral reach")
+		"blade misses outside its swept angle or forward reach")
 	check(enemies.health[3] == T.HEAVY_HP, "target behind sword takes no damage")
 
 
 func _rotated_bounds() -> void:
-	for charged in [false, true]:
-		var radius := T.WAVE_RADIUS if charged else T.REACH
-		var heading := Vector3.RIGHT
-		var label := "wave" if charged else "blade"
-		var damage := T.POWER_DAMAGE if charged else T.SWORD_DAMAGE
-		# Use the heavy slot so a successful direct hit cannot start a blast.
-		for test_case in [
-			[_at_angle(heading, 0.0, radius, -0.08), true, "inside forward edge after 90 degree turn"],
-			[_at_angle(heading, 0.0, radius, 0.12), false, "outside forward edge"],
-			[_at_angle(heading, -83.0, radius, -0.12), true, "inside lateral edge"],
-			[_at_angle(heading, -83.0, radius, 0.12), false, "outside lateral edge"],
-			[_at_angle(heading, -87.0, radius, -0.50), false, "outside actual polar angle"]
-		]:
-			var poses: Array[Vector3] = [PARKED, PARKED, PARKED, test_case[0]]
-			var combat := _combat_at(poses)
-			combat.strike(Vector3.ZERO, heading, charged)
-			_advance(combat)
-			var expected := T.HEAVY_HP - damage if test_case[1] else T.HEAVY_HP
-			check(enemies.health[3] == expected, "%s %s" % [label, test_case[2]])
+	var heading := Vector3.RIGHT
+	# Use the heavy slot so a successful direct hit cannot start a blast.
+	for test_case in [
+		[_at_angle(heading, 0.0, T.WAVE_RADIUS, -0.08), true, "inside forward edge after 90 degree turn"],
+		[_at_angle(heading, 0.0, T.WAVE_RADIUS, 0.12), false, "outside forward edge"],
+		[_at_angle(heading, -83.0, T.WAVE_RADIUS, -0.12), true, "inside lateral edge"],
+		[_at_angle(heading, -83.0, T.WAVE_RADIUS, 0.12), false, "outside lateral edge"],
+		[_at_angle(heading, -87.0, T.WAVE_RADIUS, -0.50), false, "outside actual polar angle"]
+	]:
+		var poses: Array[Vector3] = [PARKED, PARKED, PARKED, test_case[0]]
+		var combat := _combat_at(poses)
+		combat.strike(Vector3.ZERO, heading, true)
+		_advance(combat)
+		var expected := T.HEAVY_HP - T.POWER_DAMAGE if test_case[1] else T.HEAVY_HP
+		check(enemies.health[3] == expected, "wave %s" % test_case[2])
+	# The blade footprint is the baked sweep: about 2.5 m forward on the heavy slot
+	# and narrower to the sides, so it is measured directly rather than by the ellipse.
+	for test_case in [
+		[_polar(heading, 0.0, 2.3), true, "inside forward reach after 90 degree turn"],
+		[_polar(heading, 0.0, 2.8), false, "outside forward reach"],
+		[_polar(heading, 50.0, 1.7), true, "inside left edge"],
+		[_polar(heading, 50.0, 2.2), false, "outside left edge"],
+		[_polar(heading, -40.0, 1.6), true, "inside right edge"],
+		[_polar(heading, -50.0, 1.9), false, "outside right edge"],
+		[_polar(heading, 100.0, 1.5), false, "outside the swept angle"]
+	]:
+		var poses: Array[Vector3] = [PARKED, PARKED, PARKED, test_case[0]]
+		var combat := _combat_at(poses)
+		combat.strike(Vector3.ZERO, heading, false)
+		_advance(combat)
+		var expected := T.HEAVY_HP - T.SWORD_DAMAGE if test_case[1] else T.HEAVY_HP
+		check(enemies.health[3] == expected, "blade %s" % test_case[2])
 
 
 func _at_angle(heading: Vector3, degrees: float, radius: float, offset: float) -> Vector3:
@@ -133,8 +149,12 @@ func _at_angle(heading: Vector3, degrees: float, radius: float, offset: float) -
 	return heading.rotated(Vector3.UP, angle) * (reach + offset)
 
 
+func _polar(heading: Vector3, degrees: float, distance: float) -> Vector3:
+	return heading.rotated(Vector3.UP, deg_to_rad(degrees)) * distance
+
+
 func _second_swing_and_recoil() -> void:
-	var target := Vector3.FORWARD * 2.5
+	var target := Vector3.FORWARD * 2.2
 	var combat := _combat_at([PARKED, PARKED, PARKED, target])
 	check(enemies.heavy[2] == 0 and enemies.heavy[3] == 1
 		and enemies.health[2] == T.GRUNT_HP and enemies.health[3] == T.HEAVY_HP,
@@ -144,6 +164,9 @@ func _second_swing_and_recoil() -> void:
 	check(enemies.alive[3] == 1 and enemies.health[3] == T.HEAVY_HP - T.SWORD_DAMAGE
 		and combat.total == 0, "armor survives the first sword swing")
 	_check_recoil(3, target, Vector3.FORWARD, T.SWORD_PUSH, "sword")
+	# The 1.85 m knockback carries the armored target past the ~2.5 m blade, so
+	# the hero has to close in before the follow-up swing.
+	enemies.set_pose(3, target)
 	combat.strike(Vector3.ZERO, Vector3.FORWARD, false)
 	_advance(combat)
 	check(enemies.alive[3] == 0 and combat.last == 1 and combat.total == 1,
@@ -151,12 +174,15 @@ func _second_swing_and_recoil() -> void:
 
 
 func _wave() -> void:
-	var overlap := _at_angle(Vector3.FORWARD, 40.0, T.REACH, -0.07)
+	# Rotate the entire fixture so the overlap target stands on the north ramp.
+	var heading := Vector3.FORWARD.rotated(Vector3.UP, deg_to_rad(-40))
+	var overlap := _at_angle(heading, 40.0, T.REACH, -0.07)
 	var combat := _combat_at([PARKED, PARKED, PARKED, overlap])
 	var wounds: Array[Vector3] = []
 	combat.wounded.connect(func(at: Vector3, _dir: Vector3, _id: int): wounds.append(at))
-	combat.strike(Vector3.ZERO, Vector3.FORWARD, true)
-	_advance(combat, 6)
+	combat.strike(Vector3.ZERO, heading, true)
+	# The baked blade reaches the overlap target on tick 8; the wave launches on tick 10.
+	_advance(combat, 9)
 	check(wounds.size() == 1 and enemies.health[3] == T.HEAVY_HP - T.POWER_DAMAGE,
 		"enhanced blade wounds the overlap target before wave launch")
 	_advance(combat)
@@ -174,9 +200,13 @@ func _circles() -> void:
 		var target := Vector3.BACK * (radius - 0.15)
 		var combat := _combat_at([Vector3.FORWARD * 2.0, Vector3.LEFT * (radius + 0.15),
 			PARKED, target])
-		check(combat.circle(Vector3.ZERO, slam) and enemies.alive[0] == 0
-			and enemies.health[1] == T.GRUNT_HP and enemies.health[3] == T.HEAVY_HP - damage
-			and combat.last == 1, "%s hits in all directions within radius" % label)
+		var started := combat.circle(Vector3.ZERO, slam)
+		if not slam:
+			# The whirlwind is a full blade turn over SPIN_TIME; the slam stays instant.
+			_advance(combat, ceili(T.SPIN_TIME / STEP))
+		check(started and enemies.alive[0] == 0 and enemies.health[1] == T.GRUNT_HP
+			and enemies.health[3] == T.HEAVY_HP - damage and combat.last == 1,
+			"%s hits in all directions within radius" % label)
 		if not slam:
 			_advance(combat)
 			check(not combat.circle(Vector3.ZERO, false), "whirlwind has a separate cooldown")

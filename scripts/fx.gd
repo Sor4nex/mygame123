@@ -1,6 +1,15 @@
 extends Node3D
+
+const Land := preload("res://scripts/terrain.gd")
 ## Pooled combat effects. Positions received from combat are in world space.
 
+signal absorbed(target: Node3D)
+
+const SOUL_LIMIT := 96
+const TAIL := 11
+const BLOOD_LIMIT := 1200
+const GIB_LIMIT := 150
+const STAIN_LIMIT := 640
 const SHARD_LIMIT := 720
 const SPARK_LIMIT := 576
 const RING_LIMIT := 128
@@ -34,15 +43,34 @@ void fragment() {
 }
 """
 
+# Conform ground rings and magic waves to the same deck and ramp dimensions.
+const FLOOR_SHADER := """
+uniform vec4 land;
+float elevation(vec2 p) {
+	p = abs(p);
+	float along = max(p.x, p.y);
+	if (min(p.x, p.y) <= land.y) {
+		return land.w * clamp((land.z - along) / (land.z - land.x), 0.0, 1.0);
+	}
+	return p.x + p.y <= land.x + land.y ? land.w : 0.0;
+}
+"""
+
 const RING_SHADER := """
 shader_type spatial;
 render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabled;
+""" + FLOOR_SHADER + """
 uniform bool arc = false;
+uniform bool follow_floor = false;
 uniform float brightness = 1.0;
 varying vec4 tint;
 
 void vertex() {
 	tint = INSTANCE_CUSTOM;
+	if (follow_floor) {
+		vec3 pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+		VERTEX.y += elevation(pos.xz) - elevation(MODEL_MATRIX[3].xz);
+	}
 }
 
 void fragment() {
@@ -80,6 +108,60 @@ void fragment() {
 }
 """
 
+const SOUL_SHADER := """
+shader_type spatial;
+render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabled;
+varying vec4 tint;
+
+void vertex() {
+	tint = INSTANCE_CUSTOM;
+	vec4 center = VIEW_MATRIX * MODEL_MATRIX[3];
+	float width = length(MODEL_MATRIX[0].xyz);
+	vec2 delta = (VIEW_MATRIX * MODEL_MATRIX[2]).xy;
+	float span = length(delta);
+	vec2 along = delta / max(0.0001, span);
+	if (span < 0.0001) { along = vec2(1.0, 0.0); }
+	center.xy += along * (VERTEX.x * (span * 1.85 + width));
+	center.xy += vec2(-along.y, along.x) * VERTEX.y * width;
+	POSITION = PROJECTION_MATRIX * center;
+}
+void fragment() {
+	vec2 p = UV * 2.0 - 1.0;
+	float r = length(p);
+	float core = 1.0 - smoothstep(0.06, 0.26, r);
+	float halo = pow(max(0.0, 1.0 - r), 2.7);
+	ALBEDO = tint.rgb * 1.8 + vec3(core * 0.85);
+	ALPHA = (core + halo * 0.83) * tint.a;
+}
+"""
+
+const STAIN_SHADER := """
+shader_type spatial;
+render_mode cull_disabled, depth_draw_never, shadows_disabled;
+""" + FLOOR_SHADER + """
+varying vec4 tint;
+varying vec3 world_pos;
+void vertex() {
+	tint = INSTANCE_CUSTOM;
+	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+void fragment() {
+	if (abs(world_pos.y - elevation(world_pos.xz)) > 0.04) {
+		discard;
+	}
+	vec2 p = UV * 2.0 - 1.0;
+	float angle = atan(p.y, p.x);
+	float edge = 0.46 + 0.055 * sin(5.0 * angle) + 0.034 * sin(9.0 * angle);
+	float spot = length(p) - edge;
+	spot = min(spot, length(p - vec2(0.52,0.29)) - 0.13);
+	spot = min(spot, length(p - vec2(-0.31,0.72)) - 0.08);
+	spot = min(spot, length(p - vec2(0.17,-0.64)) - 0.10);
+	ALBEDO = tint.rgb * (0.72 + smoothstep(-0.22,0.0,spot) * 0.4);
+	ROUGHNESS = 0.62;
+	ALPHA = (1.0 - smoothstep(-0.038,0.025,spot)) * tint.a;
+}
+"""
+
 const ROCK_SHADER := """
 shader_type spatial;
 render_mode cull_disabled;
@@ -105,6 +187,15 @@ class Particle:
 	var age: float
 	var size: float
 
+
+class Soul:
+	var target: Node3D
+	var origin: Vector3
+	var phase: float
+	var life: float
+	var age: float
+	var tint: Color
+	var trail := PackedVector3Array()
 
 class Pulse:
 	var origin: Vector3
@@ -172,6 +263,11 @@ class PulsePool:
 		slots[count] = expired
 
 
+var _souls: Array[Soul] = []
+var _wisps: MultiMesh
+var _blood: ParticlePool
+var _gibs: ParticlePool
+var _stains: ParticlePool
 var _shards: ParticlePool
 var _sparks: ParticlePool
 var _rings: PulsePool
@@ -187,6 +283,26 @@ var _time := 0.0
 func setup() -> void:
 	if _shards != null:
 		return
+	var wisp := QuadMesh.new()
+	wisp.material = _material(SOUL_SHADER)
+	_wisps = _batch(wisp, SOUL_LIMIT * TAIL, "Souls")
+	var drop := SphereMesh.new()
+	drop.radius = 0.5
+	drop.height = 1.0
+	drop.radial_segments = 5
+	drop.rings = 2
+	drop.material = _material(ROCK_SHADER)
+	_blood = ParticlePool.new(BLOOD_LIMIT, _batch(drop, BLOOD_LIMIT, "Blood"))
+	var splat := PlaneMesh.new()
+	splat.size = Vector2.ONE
+	var stain_material := _material(STAIN_SHADER)
+	stain_material.set_shader_parameter("land", Vector4(Land.RIM, Land.HALF, Land.FOOT, Land.TOP))
+	splat.material = stain_material
+	_stains = ParticlePool.new(STAIN_LIMIT, _batch(splat, STAIN_LIMIT, "Spatter"))
+	var chunk := PrismMesh.new()
+	chunk.size = Vector3(0.84, 1.0, 0.58)
+	chunk.material = drop.material
+	_gibs = ParticlePool.new(GIB_LIMIT, _batch(chunk, GIB_LIMIT, "Fragments"))
 	var shard_mesh := PrismMesh.new()
 	shard_mesh.size = Vector3(0.57, 1.0, 0.43)
 	shard_mesh.material = _material(PARTICLE_SHADER)
@@ -213,6 +329,10 @@ func step(delta: float) -> void:
 	if _shards == null:
 		return
 	_time += delta
+	_step_souls(delta)
+	_step_blood(_blood, delta, false)
+	_step_blood(_gibs, delta, true)
+	_step_stains(delta)
 	_step_particles(_shards, delta, false)
 	_step_particles(_sparks, delta, true)
 	_step_particles(_rocks, delta, false, true)
@@ -223,14 +343,17 @@ func step(delta: float) -> void:
 	_step_pulses(_fractures, delta, false)
 
 
-func burst(pos: Vector3, dir: Vector3, empowered: bool) -> void:
-	var origin := to_local(pos)
+func burst(pos: Vector3, dir: Vector3, empowered: bool, target: Node3D, heavy: bool, reverse: bool) -> void:
+	var origin := to_local(Land.surface(pos))
+	_spray_blood(origin, dir, reverse, true, heavy)
+	for i in (3 if heavy else 2):
+		_release_soul(origin, target, i)
 	var forward := _flat_direction(dir)
 	var accent := GOLD if empowered else TURQUOISE
 	var hot := AMBER if empowered else ICE
 	if not empowered:
 		_add_pulse(_rings, origin + Vector3.UP * 0.034, 0.28, 1.28, 0.22, accent, 0.0, 0.62)
-	for i in range(3 if empowered else 7):
+	for i in range(3 if empowered else 4):
 		var velocity := _spray(2.2, 5.3, 1.8, 4.8) + forward * 2.1
 		_add_particle(_shards, origin + Vector3.UP * randf_range(0.40, 0.95),
 			velocity, accent if i % 3 != 0 else hot,
@@ -248,7 +371,7 @@ func explosion(pos: Vector3, radius: float, generation: int) -> void:
 	if radius <= 0.0 or _time < float(_recent.get(cell, -1.0)):
 		return
 	_recent[cell] = _time + 0.12
-	var origin := to_local(pos)
+	var origin := to_local(Land.surface(pos))
 	var accent := GOLD.lerp(AMBER, clampf(float(generation) * 0.16, 0.0, 0.65))
 	_add_pulse(_rings, origin + Vector3.UP * 0.064, radius * 0.17, radius, 0.37, accent, 0.0, 0.98)
 	_add_pulse(_rings, origin + Vector3.UP * 0.054, radius * 0.08, radius * 0.69,
@@ -262,9 +385,10 @@ func explosion(pos: Vector3, radius: float, generation: int) -> void:
 			GOLD, randf_range(0.17, 0.36), randf_range(0.015, 0.039))
 
 
-func wound(pos: Vector3, dir: Vector3) -> void:
+func wound(pos: Vector3, dir: Vector3, reverse := false) -> void:
+	_spray_blood(to_local(Land.surface(pos)), dir, reverse, false, true)
 	var forward := _flat_direction(dir)
-	var origin := to_local(pos) - forward * 0.19 + Vector3.UP * 0.77
+	var origin := to_local(Land.surface(pos)) - forward * 0.19 + Vector3.UP * 0.77
 	var yaw := atan2(-forward.x, -forward.z)
 	_add_pulse(_blades, origin, 0.23, 0.78, 0.13, ICE, yaw, 0.67, 3.8)
 	for i in range(4):
@@ -310,7 +434,7 @@ func jump(pos: Vector3) -> void:
 func ring(pos: Vector3, radius: float, slam: bool) -> void:
 	if radius <= 0.0:
 		return
-	var origin := to_local(pos)
+	var origin := to_local(Land.surface(pos))
 	var accent := GOLD if slam else TURQUOISE
 	var duration := 0.36 if slam else 0.25
 	_add_pulse(_rings, origin + Vector3.UP * 0.065, radius * 0.31, radius,
@@ -344,13 +468,13 @@ func ring(pos: Vector3, radius: float, slam: bool) -> void:
 			accent, randf_range(0.16, 0.36), randf_range(0.018, 0.032))
 
 
-func wave(pos: Vector3, dir: Vector3, radius: float, progress: float) -> void:
+func wave(pos: Vector3, dir: Vector3, radius: float, progress: float, from_radius := WAVE_START_RADIUS) -> void:
 	if progress <= 0.0 or radius <= 0.0:
 		return
-	var origin := to_local(pos) + Vector3.UP * 0.58
+	var origin := to_local(Land.surface(pos)) + Vector3.UP * 0.58
 	var forward := _flat_direction(dir)
 	var yaw := atan2(-forward.x, -forward.z)
-	var start_radius := minf(radius, WAVE_START_RADIUS)
+	var start_radius := minf(radius, from_radius)
 	_add_pulse(_waves, origin, start_radius, radius, progress, TURQUOISE, yaw, 1.0)
 	_add_pulse(_waves, origin + Vector3.UP * 0.017, start_radius * 0.91, radius * 0.91,
 		progress, GOLD, yaw, 0.58)
@@ -509,6 +633,8 @@ func _band(angle_degrees: float, segments: int, inner: float, arc: bool, wave_sh
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, surface)
 	var material := _material(RING_SHADER)
 	material.set_shader_parameter("arc", arc)
+	material.set_shader_parameter("land", Vector4(Land.RIM, Land.HALF, Land.FOOT, Land.TOP))
+	material.set_shader_parameter("follow_floor", not arc or wave_shape)
 	mesh.surface_set_material(0, material)
 	return mesh
 
@@ -573,3 +699,145 @@ func _material(code: String) -> ShaderMaterial:
 	var material := ShaderMaterial.new()
 	material.shader = shader
 	return material
+
+
+func _release_soul(origin: Vector3, target: Node3D, index: int) -> void:
+	if _souls.size() >= SOUL_LIMIT or not is_instance_valid(target):
+		return
+	var soul := Soul.new()
+	soul.origin = origin + Vector3.UP * 1.0
+	soul.target = target
+	soul.phase = index * 2.4 + randf_range(-0.48, 0.48)
+	soul.life = 0.62 + index * 0.09 + randf_range(0.0, 0.11)
+	soul.age = 0.0
+	soul.tint = [Color(0.04, 0.95, 0.71), Color(0.08, 0.51, 1.0), GOLD][index]
+	soul.trail.resize(TAIL)
+	soul.trail.fill(soul.origin)
+	_souls.append(soul)
+
+
+func _step_souls(dt: float) -> void:
+	var visible_count := 0
+	for i in range(_souls.size() - 1, -1, -1):
+		var soul := _souls[i]
+		if not is_instance_valid(soul.target) or not soul.target.visible:
+			_souls.remove_at(i)
+			continue
+		soul.age += dt
+		var t := minf(1.0, soul.age / soul.life)
+		var dest := to_local(soul.target.global_position) + Vector3.UP * 1.16
+		# First rise out of the cut, then curl in around the moving chest.
+		var path := soul.origin.lerp(dest, smoothstep(0.09, 1.0, t * t * 0.47 + t * 0.53))
+		var angle := soul.phase + t * (3.4 + 5.2 * t)
+		var span := sin(t * PI)
+		var curl := Vector3(cos(angle), sin(angle * 1.37) * 0.33, sin(angle))
+		path += curl * (span * 0.93) + Vector3.UP * (span * 1.55)
+		path.y = maxf(path.y, Land.elevation(path) + 0.22)
+		for j in range(TAIL - 1, 0, -1):
+			soul.trail[j] = soul.trail[j - 1]
+		soul.trail[0] = path
+		if t == 1.0 and soul.age - dt < soul.life:
+			absorbed.emit(soul.target)
+			_add_particle(_sparks, dest, _spray(0.6, 1.6, 1.4, 3.0), soul.tint, 0.15, 0.024)
+		var fade := 1.0 - smoothstep(soul.life, soul.life + 0.12, soul.age)
+		if fade <= 0.0:
+			_souls.remove_at(i)
+			continue
+		for j in TAIL:
+			var taper := 1.0 - float(j) / TAIL
+			var width := (0.50 if j == 0 else 0.23 * taper) * fade
+			var alpha := (0.95 if j == 0 else 0.35 * taper) * fade
+			var delta := soul.trail[maxi(j-1, 0)] - soul.trail[j]
+			var basis := Basis(Vector3.RIGHT * width, Vector3.UP, delta + Vector3.BACK * 0.00001)
+			var pose := Transform3D(basis, soul.trail[j] + delta * 0.5)
+			_wisps.set_instance_transform(visible_count, pose)
+			_wisps.set_instance_custom_data(visible_count, Color(soul.tint, alpha))
+			visible_count += 1
+	_set_visible(_wisps, visible_count)
+
+
+func _spray_blood(at: Vector3, dir: Vector3, reverse: bool, lethal: bool, heavy: bool) -> void:
+	var out := _flat_direction(dir)
+	var cut := out.cross(Vector3.UP) * (-1.0 if reverse else 1.0)
+	var center := at + Vector3.UP * (1.16 if heavy else 0.96)
+	var red := Color(0.55, 0.008, 0.019)
+	# A dense fan follows the blade. Smaller droplets scatter all around the cut.
+	var count := 28 if lethal else 10
+	var phase := randf() * TAU
+	for i in count:
+		var spray: Vector3
+		var size: float
+		if i % 2 == 0:
+			spray = out * randf_range(0.8, 5.3) + cut * randf_range(-2.4, 8.7)
+			spray.y = randf_range(-2.1, 4.2)
+			size = randf_range(0.072, 0.143)
+		else:
+			var angle := phase + TAU * float(i) / count + randf_range(-0.13, 0.13)
+			spray = Vector3(cos(angle), 0, sin(angle)) * randf_range(3.0, 10.1)
+			spray.y = randf_range(0.3, 5.7)
+			size = randf_range(0.036, 0.084)
+		if not lethal:
+			spray *= 0.72
+			size *= 0.82
+		var source := center + cut * randf_range(-0.16, 0.16) + Vector3.UP * randf_range(-0.14, 0.14)
+		_add_particle(_blood, source, spray, red * randf_range(0.32, 1.3),
+			randf_range(0.78, 1.02), size)
+	# A razor-thin flash across the point of contact.
+	for side in [-1, 1]:
+		_add_particle(_sparks, center, (cut + Vector3.UP * 0.24) * side * 6.8,
+			GOLD if heavy else ICE, 0.115, 0.062)
+	if lethal:
+		for i in 4:
+			var chunk := red.darkened(0.56) if i < 2 else Color(0.13, 0.19, 0.14)
+			if heavy and i >= 2:
+				chunk = Color(0.53, 0.31, 0.11)
+			var velocity := _spray(1.2, 4.4, 1.3, 5.0) + out * 1.8 + cut
+			_add_particle(_gibs, center, velocity, chunk, randf_range(0.52, 0.87), randf_range(0.15, 0.32))
+
+
+func _step_blood(pool: ParticlePool, dt: float, chunks: bool) -> void:
+	var i := 0
+	while i < pool.count:
+		var p := pool.slots[i]
+		p.age += dt
+		var a := p.age
+		var point := p.origin + p.velocity * a - Vector3.UP * (10.5 * a * a)
+		var floor_y := Land.elevation(point)
+		if a >= p.life or point.y <= floor_y:
+			if not chunks and a < p.life and a > 0.12 and point.y >= floor_y - 0.32 and point.length() < T.ARENA - 0.22:
+				point.y = floor_y + 0.012
+				_add_particle(_stains, point, p.velocity, p.tint.darkened(0.59), randf_range(1.7, 2.9), p.size * 5.1)
+			pool.discard(i)
+			continue
+		var size := p.size * (1.0 - smoothstep(0.63, 1.0, a / p.life))
+		var basis := Basis(p.axis, 13.0 * a).scaled(Vector3.ONE * size)
+		if not chunks:
+			var v := p.velocity - Vector3.UP * (21.0 * a)
+			basis = Basis(Quaternion(Vector3.UP, v.normalized())).scaled_local(Vector3(size, size * (1.2 + 0.26 * v.length()), size))
+		pool.mesh.set_instance_transform(i, Transform3D(basis, point))
+		pool.mesh.set_instance_custom_data(i, p.tint)
+		i += 1
+	_set_visible(pool.mesh, pool.count)
+
+
+func _step_stains(dt: float) -> void:
+	var i := 0
+	while i < _stains.count:
+		var p := _stains.slots[i]
+		p.age += dt
+		if p.age >= p.life:
+			_stains.discard(i)
+			continue
+		var normal := Vector3.UP
+		var h := Land.elevation(p.origin)
+		if h > 0.0 and h < Land.TOP:
+			normal += (Vector3.RIGHT * signf(p.origin.x) if absf(p.origin.x) > Land.RIM else Vector3.BACK * signf(p.origin.z)) * Land.SLOPE
+		var fade := 1.0 - smoothstep(0.48, 1.0, p.age / p.life)
+		var size := p.size * (0.78 + 0.22 * fade)
+		var yaw := atan2(p.velocity.x, p.velocity.z)
+		var basis := Basis(Quaternion(Vector3.UP, normal.normalized())) * Basis(Vector3.UP, yaw)
+		basis = basis.scaled_local(Vector3(size, 1.0, size * 1.57))
+		_stains.mesh.set_instance_transform(i, Transform3D(basis, p.origin))
+		_stains.mesh.set_instance_custom_data(i, Color(p.tint, fade * 0.94))
+		i += 1
+	_set_visible(_stains.mesh, _stains.count)

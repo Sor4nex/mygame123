@@ -23,9 +23,11 @@ func _moving_blade() -> void:
 	var combat := Combat.new()
 	combat.crowd = enemy
 	var dash_step := T.DASH_SPEED * DT
-	# Halfway through the sweep the blade and the hero's moving position both
-	# cross the target's line. The target stays on the unswept side at frame start.
-	enemy.set_pose(0, Vector3(dash_step * 0.5, 0.0, -1.0))
+	# Halfway through the sweep the blade still passes left of the target and the
+	# hero's dash step carries the origin right across it. The baked blade reaches
+	# this spot (frames 51-55) only because the origin moves within the tick; with a
+	# stationary origin it stays 0.2 m clear. The target is on the unswept side at frame start.
+	enemy.set_pose(0, Vector3(1.0, 0.0, -0.9))
 	combat.strike(Vector3.ZERO, Vector3.FORWARD, false)
 	for frame in roundi(T.SWING_TIME * 0.5 / DT):
 		combat.step(DT, Vector3.ZERO)

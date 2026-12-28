@@ -10,14 +10,15 @@ func setup() -> void:
 	if not sounds.is_empty():
 		return
 	_noise.seed = 725019
-	_make("wind", 0.26, 160, 0.0, 0.72, 0.19, -10)
-	_make("crack", 0.19, 174, 0.58, 0.48, 0.67, -10)
+	_make_accent("wind", 0.23, -10, 3)
+	_make_accent("crack", 0.21, -9, 3)
 	_make("blast", 0.43, 88, 0.7, 0.6, 0.14, -10)
 	_make("pain", 0.29, 130, 0.64, 0.38, 0.12, -9)
 	_make("land", 0.58, 76, 0.71, 0.64, 0.21, -6)
 	_make_accent("armor", 0.23, -10)
 	_make_accent("dash", 0.21, -10)
 	_make_accent("vortex", 0.36, -9)
+	_make_accent("soul", 0.32, -14, 3)
 
 func _make(key: String, duration: float, base: float, body: float, hiss: float, cutoff: float, db: float) -> void:
 	var buffer := PackedByteArray()
@@ -28,18 +29,14 @@ func _make(key: String, duration: float, base: float, body: float, hiss: float, 
 	for i in n:
 		var t := float(i) / n
 		var env := exp(-5.4 * t) * minf(1, t * 280.0)
-		if key == "wind":
-			env = pow(sin(PI * pow(t, 0.78)), 2.8)
 		var noise := _noise.randf_range(-1.0, 1.0)
 		smooth_noise += (noise - smooth_noise) * cutoff
 		phase += TAU * base * (0.54 + 1.65 * exp(-10.0 * t)) / RATE
 		var value := body * sin(phase) + hiss * smooth_noise
-		if key == "crack":
-			value += sin(phase * 9.75) * 0.19 + noise * exp(-t * 44.0)
 		buffer.encode_s16(i * 2, int(clampf(env * value, -1, 1) * 31500))
 	_store(key, buffer, db, 3)
 
-func _make_accent(key: String, duration: float, db: float) -> void:
+func _make_accent(key: String, duration: float, db: float, polyphony: int = 1) -> void:
 	var buffer := PackedByteArray()
 	var count := roundi(RATE * duration)
 	buffer.resize(count * 2)
@@ -56,6 +53,19 @@ func _make_accent(key: String, duration: float, db: float) -> void:
 		var air := high_noise - low_noise
 		var value := 0.0
 		match key:
+			"wind":
+				var sweep := pow(sin(PI * pow(progress, 0.64)), 2.4)
+				var edge := exp(-pow((progress - 0.34) * 6.4, 2))
+				phase += TAU * lerpf(480.0, 160.0, progress) / RATE
+				value = (air * 1.42 + sin(phase) * 0.20) * sweep
+				value += (noise - high_noise) * edge * 0.38
+			"crack":
+				phase += TAU * (57.0 + 145.0 * exp(-seconds * 75.0)) / RATE
+				var thump := sin(phase) * 0.66 * exp(-seconds * 28.0)
+				var snap := (air + (noise - high_noise) * 0.38) * 1.65 * exp(-seconds * 155.0)
+				var ring := sin(TAU * 922.0 * seconds) * 0.24 * exp(-seconds * 52.0)
+				ring += sin(TAU * 1643.0 * seconds) * 0.16 * exp(-seconds * 72.0)
+				value = (thump + snap + ring) * 0.76
 			"armor":
 				var ring := sin(TAU * 593.0 * seconds) * 0.48 * exp(-seconds * 23.0)
 				ring += sin(TAU * 1147.0 * seconds) * 0.29 * exp(-seconds * 36.0)
@@ -74,10 +84,17 @@ func _make_accent(key: String, duration: float, db: float) -> void:
 				var thump := sin(bass_phase) * exp(-impact_time * 17.0)
 				thump *= smoothstep(0.033, 0.050, seconds)
 				value = (air * 0.86 * orbit + sin(phase) * 0.18) * whirl + thump * 0.61
+			"soul":
+				var draw := smoothstep(0.0, 0.080, seconds) * exp(-seconds * 8.5)
+				var frequency := lerpf(340.0, 790.0, smoothstep(0.0, 0.15, seconds))
+				phase += TAU * frequency / RATE
+				var sparkle := smoothstep(0.07, 0.10, seconds) * exp(-maxf(0.0, seconds - 0.10) * 16.0)
+				var chime := sin(TAU * 1187.0 * seconds) * 0.14 + sin(TAU * 2138.0 * seconds) * 0.058
+				value = (sin(phase) * 0.60 + sin(phase * 2.0) * 0.20 + air * 0.28) * draw + chime * sparkle
 		var envelope := smoothstep(0.0, 0.0014, seconds) * (1.0 - smoothstep(0.79, 1.0, progress))
 		var soft_peak := value / (1.0 + 0.36 * absf(value))
 		buffer.encode_s16(i * 2, int(soft_peak * envelope * 29000.0))
-	_store(key, buffer, db, 1)
+	_store(key, buffer, db, polyphony)
 
 func _store(key: String, buffer: PackedByteArray, db: float, polyphony: int) -> void:
 	var sample := AudioStreamWAV.new()
