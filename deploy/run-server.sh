@@ -8,12 +8,24 @@ if [[ ! "$port" =~ ^[1-9][0-9]{0,4}$ ]] || (( port > 65535 )); then
     echo "RIFT_PORT must be a UDP port from 1 to 65535." >&2
     exit 2
 fi
+mode="${RIFT_MODE:-}"
+if [[ -z "$mode" ]]; then
+    mode=$([[ -n "$count" ]] && echo sandbox || echo waves)
+fi
 args=()
-case "$count" in
-    '') ;;
-    200) args+=(--sandbox) ;;
-    500) args+=(--sandbox --500) ;;
-    *) echo "RIFT_ENEMIES must be 200 or 500." >&2; exit 2 ;;
+case "$mode" in
+    waves)
+        if [[ -n "$count" ]]; then echo "RIFT_ENEMIES is only available with RIFT_MODE=sandbox." >&2; exit 2; fi ;;
+    endless)
+        if [[ -n "$count" ]]; then echo "RIFT_ENEMIES is only available with RIFT_MODE=sandbox." >&2; exit 2; fi
+        args+=(--endless) ;;
+    sandbox)
+        case "$count" in
+            ''|200) args+=(--sandbox) ;;
+            500) args+=(--sandbox --500) ;;
+            *) echo "RIFT_ENEMIES must be 200 or 500." >&2; exit 2 ;;
+        esac ;;
+    *) echo "RIFT_MODE must be waves, endless or sandbox." >&2; exit 2 ;;
 esac
 
 if [[ -n "${GODOT_BIN:-}" ]]; then
