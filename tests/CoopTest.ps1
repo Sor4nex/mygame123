@@ -2,7 +2,8 @@
 param(
     [ValidateRange(1, 65535)]
     [int]$Port = 24630,
-    [switch]$Waves
+    [switch]$Waves,
+    [switch]$Endless
 )
 
 $ErrorActionPreference = 'Stop'
@@ -11,7 +12,7 @@ $engine = Join-Path $project '.engine\Godot_v4.5.1-stable_win64_console.exe'
 $run = Join-Path $project ('.engine\coop-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $run | Out-Null
 $processes = @()
-$extra = if ($Waves) { "--waves" } else { "" }
+$extra = if ($Waves) { "--waves" } elseif ($Endless) { "--endless" } else { "" }
 
 try {
     foreach ($role in @('host', 'client')) {

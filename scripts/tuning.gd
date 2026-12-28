@@ -20,11 +20,15 @@ const SPEED := 8.6
 const MOVE_ACCEL := 86.0
 const MOVE_BRAKE := 74.0
 const HP := 100
-const DASH_SPEED := 29.0
-const DASH_TIME := 0.16
-const DASH_CD := 0.60
-const DASH_CARRY_SPEED := 11.0
-const DASH_CARRY_BRAKE := 55.0
+# Рывок: около секунды читаемого движения с плавным затуханием скорости
+# и коротким окном защиты в начале.
+const DASH_SPEED := 20.0
+const DASH_END_SPEED := 6.0
+const DASH_TIME := 0.95
+const DASH_CD := 1.55
+const DASH_CARRY_SPEED := 6.0
+const DASH_CARRY_BRAKE := 70.0
+const DASH_GUARD := 0.24
 const JUMP_SPEED := 10.6
 const GRAVITY := 27.0
 const JUMP_CD := 1.05
@@ -50,6 +54,17 @@ const BLAST_DELAY := 0.135
 const GENERATIONS := 2
 const SHAKE := 0.105
 const START_EMPOWERED := false
+
+# Бесконечный режим «Мясорубка»: орда всегда на кэпе, третий взмах — взрывная волна.
+const ENDLESS_CAP := 500
+const ENDLESS_ENEMY_SPEED := 4.4
+const ENDLESS_ARMOR_INTERVAL := 4
+const ENDLESS_REACH := 2.0
+const ENDLESS_FINISHER_RANK := 3
+const ENDLESS_RESPAWN_TIME := 0.8
+const ENDLESS_RESPAWN_JITTER := 0.5
+const ENDLESS_RESPAWN_MIN := 0.70
+const ENDLESS_RESPAWN_MAX := 0.95
 
 static func reach_scale(angle: float) -> float:
 	return 1.0 / Vector2(sin(angle), cos(angle) / STRETCH).length()

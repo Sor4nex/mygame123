@@ -24,6 +24,10 @@ var health := PackedInt32Array()
 var heavy := PackedByteArray()
 var living := 0
 var second_damage := 0
+var respawn_time := RESPAWN_TIME
+var respawn_jitter := 0.0
+var respawn_inner := 0.91
+var respawn_outer := 0.99
 var _armor_interval := 4
 var _respawns_enabled := true
 
@@ -222,7 +226,7 @@ func kill(i: int, direction: Vector3) -> void:
 	alive[i] = 0
 	health[i] = 0
 	living -= 1
-	_respawn[i] = RESPAWN_TIME
+	_respawn[i] = respawn_time * (1.0 - respawn_jitter * _rng.randf())
 	_stun[i] = 0.0
 	_recoil[i] = _hit_direction(i, direction)
 	_headings[i] = atan2(-_recoil[i].x, -_recoil[i].z)
@@ -242,7 +246,7 @@ func set_pose(i: int, pos: Vector3) -> void:
 func refresh() -> void:
 	if _view != null:
 		_view.render(positions, alive, health, _headings, _respawn, _recoil, _stun,
-			_elapsed, RESPAWN_TIME, DEATH_ANIMATION, HIT_STUN)
+			_elapsed, maxf(respawn_time, DEATH_ANIMATION), DEATH_ANIMATION, HIT_STUN)
 
 
 func clear_arena() -> void:
@@ -273,7 +277,7 @@ func pack_chunk(start: int, limit: int) -> PackedByteArray:
 		data.encode_s16(offset + 2, roundi(clampf(point.z / _arena_radius, -1.0, 1.0) * 32767.0))
 		data[offset + 4] = _encode_angle(_headings[i])
 		data.encode_u16(offset + 5, (mini(health[i], 32767) << 1) | int(alive[i] != 0))
-		var timer := _stun[i] / HIT_STUN if alive[i] else _respawn[i] / RESPAWN_TIME
+		var timer := _stun[i] / HIT_STUN if alive[i] else _respawn[i] / maxf(respawn_time, 0.001)
 		data[offset + 7] = roundi(clampf(timer, 0.0, 1.0) * 255.0)
 		data[offset + 8] = _encode_angle(atan2(_recoil[i].x, _recoil[i].z))
 	return data
@@ -305,9 +309,9 @@ func apply_chunk(start: int, data: PackedByteArray) -> void:
 			if alive[i]:
 				positions[i] = target
 				_headings[i] = heading
-				_respawn[i] = timer * RESPAWN_TIME
+				_respawn[i] = timer * respawn_time
 			else:
-				_respawn[i] = minf(_respawn[i], timer * RESPAWN_TIME)
+				_respawn[i] = minf(_respawn[i], timer * respawn_time)
 			_stun[i] = 0.0
 		_recoil[i] = Vector3(sin(recoil_angle), 0.0, cos(recoil_angle))
 		alive[i] = next_alive
@@ -343,7 +347,7 @@ func _tick_respawns(delta: float) -> void:
 		if _respawn[i] > 0.0 or not _respawns_enabled:
 			continue
 		var angle := _rng.randf_range(-PI, PI)
-		var radius := _arena_radius * _rng.randf_range(0.91, 0.99)
+		var radius := _arena_radius * _rng.randf_range(respawn_inner, respawn_outer)
 		positions[i] = Vector3(sin(angle), 0.0, -cos(angle)) * radius
 		_velocities[i] = Vector3.ZERO
 		_headings[i] = atan2(-positions[i].x, -positions[i].z)

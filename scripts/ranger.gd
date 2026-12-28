@@ -1,5 +1,6 @@
 extends RefCounted
 
+const T := preload("res://scripts/tuning.gd")
 # Fractions of the Quaternius clips where the fist crosses the attack sector.
 # The melee simulation drives the clock, including when a strike pauses on impact.
 const CUTS := ["Sword_Combo_A", "Sword_Combo_C", "Sword_Combo_B"]
@@ -103,7 +104,8 @@ func pose(dt: float, moving: bool, airborne: bool, swing: float, slam: bool,
 	elif airborne:
 		_sample("Leap", 0.08 + 0.28 * clampf(_air / 0.78, 0.0, 1.0))
 	elif dashing:
-		_sample("Sword_Dash", 0.12 + 0.12 * minf(1.0, _dash / 0.16))
+		# Stretch the lunge clip across the whole measured dash so it reads clearly.
+		_sample("Sword_Dash", dash_clip_phase(_dash, T.DASH_TIME))
 	elif recovery > 0.0:
 		_sample(CUTS[combo], END[combo] + (1.0 - recovery / 0.095) * 0.045)
 	elif _land > 0.0 and not moving:
@@ -132,7 +134,7 @@ func pose(dt: float, moving: bool, airborne: bool, swing: float, slam: bool,
 		chest.basis = Basis(Vector3.UP, _lean * 0.20) * chest.basis
 		rig.set_bone_global_pose(_spine, chest)
 	if dashing and not stride.is_zero_approx():
-		_lean_dash(stride.normalized(), swing >= 0.0)
+		_lean_dash(stride.normalized(), swing >= 0.0, clampf(_dash / T.DASH_TIME, 0.0, 1.0))
 	# Root motion belongs to the game. Match the boots to the floor without
 	# cancelling the airborne part of the running cycle.
 	var sole := INF
@@ -208,12 +210,21 @@ func _move_cape() -> void:
 	cloth.set_shader_parameter("wind", _flow)
 
 
-func _lean_dash(direction: Vector3, attacking: bool) -> void:
+static func dash_clip_phase(elapsed: float, total: float) -> float:
+	var p := clampf(elapsed / maxf(total, 0.001), 0.0, 1.0)
+	if p < 0.22:
+		return lerpf(0.02, 0.24, 1.0 - pow(1.0 - p / 0.22, 2.0))
+	return lerpf(0.24, 0.64, (p - 0.22) / 0.78)
+
+func _lean_dash(direction: Vector3, attacking: bool, progress := -1.0) -> void:
 	# The imported mesh faces +Z, while the actor looks down -Z.
 	var travel := Vector3(-direction.x, 0, -direction.z)
 	var hips := rig.get_bone_global_pose(_pelvis).origin
 	var upright := (rig.get_bone_global_pose(_neck).origin - hips).normalized()
-	var angle := deg_to_rad(24.0 if attacking else 38.0)
+	var angle_deg := 24.0 if attacking else 38.0
+	if progress >= 0.0:
+		angle_deg = lerpf(42.0, 13.0, smoothstep(0.0, 1.0, progress)) * (0.72 if attacking else 1.0)
+	var angle := deg_to_rad(angle_deg)
 	var desired := Vector3.UP * cos(angle) + travel * sin(angle)
 	var bend := Basis(Quaternion(upright, desired))
 	_spine_pose = rig.get_bone_pose(_spine)

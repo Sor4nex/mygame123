@@ -28,7 +28,9 @@ func run() -> void:
 		return
 	game = load("res://main.tscn").instantiate()
 	var waves := "--waves" in args
+	var endless := "--endless" in args
 	game.run_enabled = waves
+	game.endless = endless
 	root.add_child(game)
 	game._test = true
 	game.audio.muted = true
@@ -41,6 +43,11 @@ func run() -> void:
 			await _waves_host()
 		else:
 			await _waves_client()
+	elif endless:
+		if is_host:
+			await _endless_host()
+		else:
+			await _endless_client()
 	elif is_host:
 		await _host()
 	else:
@@ -222,6 +229,46 @@ func _waves_client() -> void:
 		return
 	_mark("next_wave")
 	await _until(func(): return _mode() == "offline", "campaign server closed cleanly")
+
+func _endless_host() -> void:
+	if not _check(net.host(port) == OK, "endless host started"):
+		return
+	_mark("host_ready")
+	if not await _until(func(): return net.has_guest(), "endless guest joined"):
+		return
+	_check(game.endless and not game.run_enabled and game.horde.positions.size() == 500 and game.horde.living == 500,
+		"endless host fills the 500 cap")
+	_check(net.partner.endless and is_equal_approx(net.partner.combat.reach_scale, game.combat.reach_scale)
+		and game.combat.reach_scale > 1.5, "guest actor shares the endless reach")
+	net.partner.ground = Vector3.RIGHT * 9.0
+	game.ground = Vector3.LEFT * 9.0
+	_place_target(net.partner.ground + FORWARD * 2.0)
+	var living: int = game.horde.living
+	_mark("fighters_ready")
+	if not await _until(func(): return game.horde.living < living, "guest kills in endless on the host"):
+		return
+	var clock: float = game.run.remaining
+	if not await _until(func(): return game.run.remaining > clock + 0.05, "endless clock advances on the host"):
+		return
+	if not await _until(func(): return _has("client_done"), "endless client saw the kill and the clock"):
+		return
+	net.leave()
+
+func _endless_client() -> void:
+	if not await _until(func(): return _has("host_ready"), "endless host ready"):
+		return
+	net.join("127.0.0.1", port)
+	if not await _until(func(): return _mode() == "client" and _has("fighters_ready"), "endless client ready"):
+		return
+	_check(game.endless and not game.run_enabled and game.horde.positions.size() == 500,
+		"client mirrors the endless mode")
+	_action(1)
+	if not await _until(func(): return game.combat.total > 0, "client sees its own endless kill"):
+		return
+	if not await _until(func(): return game.run.remaining > 0.05, "client sees the survival clock"):
+		return
+	_mark("client_done")
+	await _until(func(): return _mode() == "offline", "endless server closed cleanly")
 
 func _place_target(at: Vector3) -> void:
 	# Keep unrelated grunts far from the three staged damage checks.

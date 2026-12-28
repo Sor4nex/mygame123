@@ -126,35 +126,47 @@ func _locomotion() -> void:
 	for i in 18:
 		game.simulate(STEP, Vector3.ZERO)
 	check(game.ground.distance_to(Vector3.RIGHT * edge) < 0.001,
-		"dash and carry stop at the arena boundary")
+		"dash stops at the arena boundary")
+	frames(ceili(T.DASH_TIME / STEP) - 18)
 	game.simulate(STEP, Vector3.LEFT)
-	check(game.ground.x < edge and game.ground.x > edge - T.SPEED * STEP,
-		"inward steering responds immediately at the boundary")
+	game.simulate(STEP, Vector3.LEFT)
+	check(game.ground.x < edge and game.ground.x > edge - T.SPEED * 3.0 * STEP,
+		"inward steering responds after the dash ends")
 
 func _dash() -> void:
 	_park_horde()
 	game.aim = Vector3.RIGHT
 	press(KEY_SHIFT)
-	check(game.started and is_equal_approx(game.dash_cd, 0.60)
-		and is_equal_approx(game.dash, T.DASH_TIME), "Shift starts 0.60 s dash cooldown")
+	check(game.started and is_equal_approx(game.dash_cd, T.DASH_CD)
+		and is_equal_approx(game.dash, T.DASH_TIME), "Shift starts a %.2f s dash cooldown" % T.DASH_CD)
 	frames(9)
-	var expected := Vector3.RIGHT * T.DASH_SPEED * 9.0 * STEP
+	var expected: Vector3 = Vector3.RIGHT * game._dash_travel(9.0 * STEP)
 	check(game.ground.distance_to(expected) < 0.001
-		and game.ground.length() > 3.0 * T.SPEED * 9.0 * STEP, "dash accelerates travel along locked aim")
+		and game.ground.length() > 2.0 * T.SPEED * 9.0 * STEP, "dash accelerates travel along locked aim")
 	game.simulate(STEP, Vector3.FORWARD)
-	check(game.ground.x > T.DASH_SPEED * T.DASH_TIME and game.ground.z < 0.0
-		and is_zero_approx(game.dash), "steering and carry begin in the frame that ends the dash")
-	frames(25)
-	check(absf(game.ground.x - T.DASH_SPEED * T.DASH_TIME - 1.1) < 0.001,
-		"dash coasts about 1.1 m after its active window")
-	var remaining: float = game.dash_cd
+	check(is_zero_approx(game.ground.z) and game.dash > 0.0, "steering is locked during the measured dash")
+	frames(ceili(T.DASH_TIME / STEP) - 10)
+	var full: float = game._dash_travel(T.DASH_TIME)
+	check(game.ground.distance_to(Vector3.RIGHT * full) < 0.001
+		and is_zero_approx(game.dash), "dash travels its full distance for about a second")
+	game.simulate(STEP, Vector3.FORWARD)
+	check(game.ground.x > full and game.ground.z < 0.0,
+		"steering and carry begin in the frame that ends the dash")
+	frames(20)
+	var coast := T.DASH_CARRY_SPEED * T.DASH_CARRY_SPEED / (2.0 * T.DASH_CARRY_BRAKE)
+	check(absf(game.ground.x - full - coast) < 0.001,
+		"dash coasts about %.2f m after its active window" % coast)
+
+	_park_horde()
+	game.aim = Vector3.RIGHT
 	press(KEY_SHIFT)
-	check(remaining > 0.0 and game.dash_cd == remaining and is_zero_approx(game.dash),
-		"repeat dash rejected at 0.583 s")
-	game._physics_process(STEP + 0.00001)
+	frames(ceili(T.DASH_TIME / STEP))
 	press(KEY_SHIFT)
-	check(is_equal_approx(game.dash, T.DASH_TIME) and is_equal_approx(game.dash_cd, 0.60),
-		"repeat dash accepted at 0.60 s")
+	check(is_zero_approx(game.dash) and game.dash_cd > 0.0, "repeat dash rejected while cooling down")
+	frames(ceili((T.DASH_CD - T.DASH_TIME) / STEP) + 1)
+	press(KEY_SHIFT)
+	check(is_equal_approx(game.dash, T.DASH_TIME) and is_equal_approx(game.dash_cd, T.DASH_CD),
+		"repeat dash accepted at %.2f s" % T.DASH_CD)
 
 	_park_horde()
 	game.aim = Vector3.RIGHT
@@ -162,7 +174,7 @@ func _dash() -> void:
 	game.simulate(T.DASH_TIME, Vector3.ZERO)
 	for i in 12:
 		game.simulate(STEP, Vector3.LEFT)
-	check(game.ground.x < T.DASH_SPEED * T.DASH_TIME,
+	check(game.ground.x < game._dash_travel(T.DASH_TIME),
 		"reversing input brakes the dash carry")
 
 func _combo() -> void:
@@ -179,7 +191,7 @@ func _combo() -> void:
 	press(KEY_SHIFT)
 	frames(2)
 	check(game.dash > 0.0 and game.combat.swing > 0.0 and game.combat.serial == serial
-		and game.combat.facing.dot(facing) > 0.99 and game.ground.dot(facing) > 0.75,
+		and game.combat.facing.dot(facing) > 0.99 and game.ground.dot(facing) > 2.0 * T.SPEED * STEP,
 		"dash and swing advance together")
 	press(KEY_SPACE)
 	mouse(MOUSE_BUTTON_LEFT, cursor)

@@ -7,6 +7,7 @@ const Combat := preload("res://scripts/combat.gd")
 const WaveRun := preload("res://scripts/wave_run.gd")
 const Progress := preload("res://scripts/run_progress.gd")
 var run_enabled := true
+var endless := false
 var run := WaveRun.new()
 var progress := Progress.new()
 const Fx := preload("res://scripts/fx.gd")
@@ -36,6 +37,7 @@ var diving := false
 var jumping := false
 var jump_cd := 0.0
 var dash := 0.0
+var dash_age := 0.0
 var dash_cd := 0.0
 var dash_dir := Vector3.ZERO
 var pain := 0.0
@@ -71,7 +73,8 @@ func _ready() -> void:
 	var dedicated := "--dedicated" in args
 	preview = "--preview" in args
 	_test = "--bench" in args or preview or "--smoke" in args
-	run_enabled = run_enabled and not _test and not ("--sandbox" in args)
+	endless = endless or "--endless" in args
+	run_enabled = run_enabled and not _test and not ("--sandbox" in args) and not endless
 	if "--500" in args:
 		count_index = 1
 	audio.muted = _test or dedicated
@@ -108,7 +111,7 @@ func _start_dedicated(args: PackedStringArray) -> void:
 		push_error("Cannot listen on UDP %d: %s" % [port, error_string(result)])
 		get_tree().quit(1)
 		return
-	print("RIFT: dedicated server listening on UDP %d, 2 player slots (%s)" % [port, "five waves" if run_enabled else "sandbox"])
+	print("RIFT: dedicated server listening on UDP %d, 2 player slots (%s)" % [port, "endless" if endless else ("five waves" if run_enabled else "sandbox")])
 
 func reset() -> void:
 	run = WaveRun.new()
@@ -117,13 +120,26 @@ func reset() -> void:
 	if run_enabled:
 		empowered = false
 		run.spawn(horde)
+	elif endless:
+		empowered = false
+		# run.remaining doubles as the survival clock in endless mode.
+		run.remaining = 0.0
+		horde.respawn_time = T.ENDLESS_RESPAWN_TIME
+		horde.respawn_jitter = T.ENDLESS_RESPAWN_JITTER
+		horde.respawn_inner = T.ENDLESS_RESPAWN_MIN
+		horde.respawn_outer = T.ENDLESS_RESPAWN_MAX
+		horde.setup(T.ENDLESS_CAP, T.ARENA, T.ENDLESS_ENEMY_SPEED, 34291, T.ENDLESS_ARMOR_INTERVAL, true)
 	else:
 		horde.setup(T.COUNTS[count_index], T.ARENA, T.ENEMY_SPEED, 34291)
 
 func _apply_perks() -> void:
-	combat.reach_scale = progress.reach_scale()
+	var reach := progress.reach_scale()
+	if endless:
+		reach *= T.ENDLESS_REACH
+	combat.reach_scale = reach
 	combat.damage_scale = progress.damage_scale()
-	combat.finisher_rank = progress.ranks[Progress.FINISHER]
+	combat.finisher_rank = T.ENDLESS_FINISHER_RANK if endless else progress.ranks[Progress.FINISHER]
+	combat.wave_explodes = endless
 
 func choose_perk(index: int, offer: int) -> void:
 	if run_enabled and run.phase == WaveRun.BREAK and progress.choose(index, offer):
@@ -138,6 +154,11 @@ func _choose_local(index: int) -> void:
 		choose_perk(index, progress.offer_id)
 
 func advance_run(dt: float, other = null) -> bool:
+	if endless:
+		var alive: int = int(hp > 0) + int(other != null and other.hp > 0)
+		if started and alive > 0:
+			run.remaining += dt
+		return false
 	if not run_enabled or not started:
 		return false
 	var before := run.phase
@@ -184,6 +205,7 @@ func _reset_actor() -> void:
 	jumping = false
 	diving = false
 	dash = 0
+	dash_age = 0
 	dash_cd = 0
 	jump_cd = 0
 	pain = 0
@@ -227,6 +249,10 @@ func _reward(heavy: bool) -> void:
 
 func _finisher_wave(at: Vector3, dir: Vector3, inner: float, outer: float) -> void:
 	fx.wave(at, dir, outer, T.WAVE_TIME, inner)
+	if combat.wave_explodes:
+		if not is_guest_actor:
+			rig.shake = maxf(rig.shake, T.SHAKE * 1.5)
+		audio.play("vortex", 0.72)
 	_net_effect(8, Vector3(at.x, inner, at.z), dir, outer)
 
 func _swung(power: bool) -> void:
@@ -330,14 +356,14 @@ func _input(event: InputEvent) -> void:
 			KEY_1, KEY_2, KEY_3:
 				_choose_local(event.physical_keycode - KEY_1)
 			KEY_F1:
-				if run_enabled:
+				if run_enabled or endless:
 					return
 				if net.mode == "client":
 					net.local_actions(5, aim, Vector3.ZERO)
 				elif net.mode != "connecting":
 					empowered = not empowered
 			KEY_F2:
-				if run_enabled:
+				if run_enabled or endless:
 					return
 				if net.mode == "hosting" or net.mode == "offline":
 					count_index = (count_index + 1) % T.COUNTS.size()
@@ -345,6 +371,15 @@ func _input(event: InputEvent) -> void:
 						net.restart()
 					else:
 						reset()
+			KEY_F4:
+				if net.mode == "client" or net.mode == "connecting":
+					return
+				endless = not endless
+				run_enabled = not endless
+				if net.mode == "hosting":
+					net.restart()
+				else:
+					reset()
 			KEY_F11:
 				var win := get_window()
 				win.mode = Window.MODE_WINDOWED if win.mode == Window.MODE_FULLSCREEN else Window.MODE_FULLSCREEN
@@ -435,18 +470,26 @@ func jump() -> void:
 	_net_effect(6, Land.surface(ground))
 	audio.play("wind", 1.65)
 
+func _dash_speed_at(elapsed: float) -> float:
+	return lerpf(T.DASH_SPEED, T.DASH_END_SPEED, clampf(elapsed / T.DASH_TIME, 0.0, 1.0))
+
+func _dash_travel(t: float) -> float:
+	var p := clampf(t / T.DASH_TIME, 0.0, 1.0)
+	return T.DASH_TIME * p * (T.DASH_SPEED + (T.DASH_END_SPEED - T.DASH_SPEED) * 0.5 * p)
+
 func evade(move: Vector3) -> void:
-	if suspended or hp <= 0 or not in_fight() or dash_cd > 0 or diving:
+	if suspended or hp <= 0 or not in_fight() or dash_cd > 0 or dash > 0 or diving:
 		return
 	started = true
 	dash = T.DASH_TIME
+	dash_age = 0.0
 	dash_cd = T.DASH_CD
 	dash_dir = aim if move.is_zero_approx() else move
 	_move_velocity = Vector3.ZERO
 	_dash_carry = Vector3.ZERO
 	var end := ground
 	for i in 10:
-		end = Land.slide(end, end + dash_dir * T.DASH_SPEED * T.DASH_TIME / 10.0, height).limit_length(T.ARENA - 0.75)
+		end = Land.slide(end, end + dash_dir * _dash_travel(T.DASH_TIME) / 10.0, height).limit_length(T.ARENA - 0.75)
 	fx.dash(Land.surface(ground) + Vector3.UP * height, dash_dir, ground.distance_to(end))
 	_net_effect(7, Land.surface(ground) + Vector3.UP * height, dash_dir, ground.distance_to(end))
 	audio.play("dash")
@@ -485,7 +528,7 @@ func _physics_process(dt: float) -> void:
 		aim = rig.direction(ground, get_viewport().get_mouse_position(), aim)
 	var travel := _move_velocity + _dash_carry
 	if dash > 0.0:
-		travel = dash_dir * T.DASH_SPEED
+		travel = dash_dir * _dash_speed_at(dash_age)
 	_show_hero(dt, travel.length_squared() > 0.01, (travel / T.SPEED).limit_length())
 
 func simulate(dt: float, move: Vector3) -> void:
@@ -503,11 +546,18 @@ func _step_actor(dt: float, move: Vector3) -> bool:
 	dash_cd = maxf(0, dash_cd - dt)
 	jump_cd = maxf(0, jump_cd - dt)
 	var dash_step := minf(dash, dt)
+	var dash_elapsed := dash_age
+	var guarded := dash_step > 0.0 and dash_elapsed < T.DASH_GUARD
+	dash_age += dash_step
 	dash -= dash_step
 	if dash_step > 0.0:
+		var before := ground
+		_move_hero(dash_dir * dash_step * _dash_speed_at(dash_elapsed + dash_step * 0.5))
+		# Stop hugging a wall instead of spending the rest of the dash pinned to it.
+		if dash > 0.0 and ground.distance_to(before) < 0.3 * dash_step * _dash_speed_at(dash_elapsed):
+			dash = 0.0
 		if dash <= 0.0:
 			_dash_carry = dash_dir * T.DASH_CARRY_SPEED
-		_move_hero(dash_dir * dash_step * T.DASH_SPEED)
 	if dt > dash_step:
 		_walk(dt - dash_step, move)
 	if jumping:
@@ -522,7 +572,7 @@ func _step_actor(dt: float, move: Vector3) -> bool:
 	if not _queued_aim.is_zero_approx() and combat.cooldown <= 0.0 and not jumping:
 		combat.strike(ground, _queued_aim, _queued_power)
 		_queued_aim = Vector3.ZERO
-	return height < 0.55 and dash_step <= 0 and impact <= 0
+	return height < 0.55 and not guarded and impact <= 0
 
 func _apply_damage(damage: int) -> void:
 	if damage > 0:
@@ -568,7 +618,7 @@ func _move_hero(offset: Vector3) -> void:
 		_dash_carry -= normal * maxf(0.0, _dash_carry.dot(normal))
 
 func _show_hero(dt: float, moving: bool, move := Vector3.ZERO) -> void:
-	var facing := combat.facing if combat.swing >= 0 else aim
+	var facing := combat.facing if combat.swing >= 0 else (dash_dir if dash > 0.0 and not dash_dir.is_zero_approx() else aim)
 	hero.position = Land.surface(ground) + Vector3.UP * height
 	hero.rotation.y = atan2(-facing.x, -facing.z)
 	hero.style = combat.style

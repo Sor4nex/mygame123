@@ -58,9 +58,10 @@ func _smoke() -> void:
 	_check(game.height == 0 and not game.diving and game.combat.last > 0, "jump slam")
 	game.reset()
 	game.evade(Vector3.RIGHT)
-	for i in 11:
+	for i in 40:
 		game.simulate(1.0/60,Vector3.ZERO)
-	_check(game.ground.x > 3.6 and game.dash_cd > 0, "dash")
+	var dash_travel: float = game._dash_travel(40.0 / 60.0)
+	_check(game.ground.x > dash_travel - 0.01 and game.dash_cd > 0, "dash")
 	game.reset()
 	for i in 950:
 		game.simulate(1.0/60,Vector3.ZERO)

@@ -411,9 +411,9 @@ func dash(pos: Vector3, dir: Vector3, distance: float) -> void:
 		var tint := GOLD if i == 2 else TURQUOISE
 		var strength := 0.76 if i == 2 else 0.61
 		_add_pulse(_ribbons, start, 0.08, distance + 0.30, T.DASH_TIME, tint,
-			yaw, strength, 0.0, 0.34 / distance)
-	for i in range(9):
-		var offset := forward * (distance * 0.56 * randf()) + right * randf_range(-0.49, 0.49)
+			yaw, strength, 0.0, 0.9 / distance)
+	for i in range(14):
+		var offset := forward * (distance * 0.78 * randf()) + right * randf_range(-0.49, 0.49)
 		var at := origin + offset + Vector3.UP * randf_range(0.15, 0.78)
 		_add_particle(_sparks, at, -forward * randf_range(3.0, 7.0) + Vector3.UP,
 			ICE, randf_range(0.11, 0.21), randf_range(0.017, 0.030))

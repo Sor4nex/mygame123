@@ -2,7 +2,8 @@
 param(
     [ValidateRange(1, 65535)]
     [int]$Port = 24750,
-    [string]$LegacyPack = ''
+    [string]$LegacyPack = '',
+    [switch]$Endless
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,7 +15,8 @@ if ($LegacyPack) { $LegacyPack = (Resolve-Path -LiteralPath $LegacyPack).Path }
 $processes = @()
 try {
     foreach ($role in @('server', 'first', 'second')) {
-        $mode = if ($role -eq 'server') { "-- --dedicated --500 --port=$Port" } else {
+        $serverExtra = if ($Endless) { '--endless' } else { '--500' }
+        $mode = if ($role -eq 'server') { "-- --dedicated $serverExtra --port=$Port" } else {
             "--script `"$PSScriptRoot/dedicated_client.gd`" -- --$role --port=$Port"
         }
         $packOption = if ($role -eq 'second' -and $LegacyPack) { "--main-pack `"$LegacyPack`"" } else { '' }

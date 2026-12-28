@@ -19,6 +19,8 @@ var crowd
 var reach_scale := 1.0
 var damage_scale := 1.0
 var finisher_rank := 0
+# Endless mode: the third swing launches an explosive wave even without the perk.
+var wave_explodes := false
 var total := 0
 var last := 0
 var best := 0
@@ -103,13 +105,16 @@ func step(dt: float, attacker: Vector3 = _origin) -> void:
 		var before := swing
 		swing = minf(1.0, swing + dt / (T.SPIN_TIME if spinning else T.SWING_TIME))
 		_blade(start, before, swing)
-		var finisher := combo == 2 and finisher_rank > 0
+		var finisher := combo == 2 and (finisher_rank > 0 or wave_explodes)
 		if not spinning and (charged or finisher) and not _sent and swing >= 0.5:
 			_sent = true
 			var inner := T.REACH * reach_scale
-			var outer := T.WAVE_RADIUS if charged else inner * (1.55 + 0.16 * (finisher_rank - 1))
+			var outer := T.WAVE_RADIUS
+			if not charged:
+				var rank := maxi(finisher_rank, 1)
+				outer = inner * (1.55 + 0.16 * (rank - 1))
 			_waves.append({"pos": _origin, "dir": facing, "t": _time, "id": serial,
-				"inner": inner, "outer": outer, "charged": charged})
+				"inner": inner, "outer": outer, "charged": charged, "explode": charged or wave_explodes})
 			if charged:
 				launched.emit(_origin, facing)
 			else:
@@ -122,7 +127,7 @@ func step(dt: float, attacker: Vector3 = _origin) -> void:
 		var elapsed: float = _time - wave.t
 		var distance := lerpf(wave.inner, wave.outer, clampf(elapsed / T.WAVE_TIME, 0, 1))
 		var previous_radius := lerpf(wave.inner, wave.outer, clampf((elapsed - dt) / T.WAVE_TIME, 0, 1))
-		_wave(wave.pos, wave.dir, previous_radius, distance, wave.id, wave.charged)
+		_wave(wave.pos, wave.dir, previous_radius, distance, wave.id, wave.charged, wave.explode)
 		if elapsed >= T.WAVE_TIME:
 			_waves.remove_at(j)
 	if swing >= 0 or not _waves.is_empty():
@@ -168,8 +173,9 @@ func _blade(start: Vector3, low: float, high: float) -> void:
 			_hit(i,enemy-at,serial,0 if charged else -1,damage,push)
 			break
 
-func _wave(at: Vector3, dir: Vector3, inner: float, outer: float, id: int, power: bool) -> void:
+func _wave(at: Vector3, dir: Vector3, inner: float, outer: float, id: int, power: bool, explode := false) -> void:
 	var edge := cos(deg_to_rad(T.ANGLE * 0.5))
+	var damage := T.POWER_DAMAGE if power or explode else T.SWORD_DAMAGE
 	for i in crowd.positions.size():
 		if crowd.alive[i] == 0:
 			continue
@@ -182,7 +188,7 @@ func _wave(at: Vector3, dir: Vector3, inner: float, outer: float, id: int, power
 		var t := clampf(d0 / maxf(0.00001, d0 - d1), 0.0, 1.0)
 		var crossing := a.lerp(b, t)
 		if dir.dot(crossing.normalized()) >= edge - 0.0001:
-			_hit(i, crossing, id, 0 if power else -1, T.POWER_DAMAGE if power else T.SWORD_DAMAGE, T.POWER_PUSH)
+			_hit(i, crossing, id, 0 if power or explode else -1, damage, T.POWER_PUSH)
 
 # The slam and travelling magic waves follow the terrain. Steel can't cross
 # a high retaining wall, even when both fighters stand on the lower floor.

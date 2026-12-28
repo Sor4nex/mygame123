@@ -195,6 +195,10 @@ func _katana_pose(dt: float, moving: bool, airborne: bool, swing: float, slam: b
 		_apply_move(4 if airborne else 5, 62.0 / Motion.STEPS)
 	elif spin >= 0 or swing >= 0:
 		_apply_move(Motion.SPIN if spin>=0 else style*3+combo,spin if spin>=0 else swing)
+		if dashing and not stride.is_zero_approx():
+			# Keep the surge readable on top of the baked attack pose (visuals only).
+			ranger._lean_dash(stride.normalized(), true, clampf(ranger._dash / T.DASH_TIME, 0.0, 1.0))
+			ranger.cloth.set_shader_parameter("wind", 1.0)
 	elif not (moving or airborne or dashing or ranger._land>0):
 		_apply_move(0,0)
 	else:
@@ -290,7 +294,7 @@ func pose(dt: float, moving: bool, airborne: bool, swing: float, empowered: bool
 	elif airborne:
 		_loop("Jump_Idle", dt, 1.25)
 	elif dashing:
-		_sample("Running_A", 0.26)
+		_loop("Running_A", dt, 1.5)
 		_knight.rotation.x = -0.28
 	elif _recovery > 0.0:
 		_sample(CLIPS[combo], lerpf([0.94, 0.0, 0.98][combo], [0.38, 0.30, 0.58][combo], _recovery / 0.095))

@@ -4,7 +4,7 @@ const Land := preload("res://scripts/terrain.gd")
 
 const T := preload("res://scripts/tuning.gd")
 const View := preload("res://scripts/hero_view.gd")
-const PROTOCOL := 407
+const PROTOCOL := 408
 const WaveRun := preload("res://scripts/wave_run.gd")
 const Progress := preload("res://scripts/run_progress.gd")
 const ACTOR_FIELDS := 36
@@ -201,6 +201,7 @@ func restart() -> void:
 	game.ground = (Vector3.RIGHT if dedicated else Vector3.LEFT) * 2.0
 	if has_guest():
 		partner.fx = game.fx
+		partner.endless = game.endless
 		partner.run_enabled = game.run_enabled
 		partner.run = game.run
 		partner.progress = Progress.new()
@@ -218,10 +219,10 @@ func _send_round() -> void:
 		_send_round_to(first_id)
 
 func _send_round_to(id: int) -> void:
-	_round.rpc_id(id, _epoch, game.count_index, game.run_enabled, game.run.duo, game.run.wave)
+	_round.rpc_id(id, _epoch, game.count_index, game.run_enabled, game.endless, game.run.duo, game.run.wave)
 
 @rpc("authority", "call_remote", "reliable", 0)
-func _round(epoch: int, count: int, campaign: bool, duo: bool, wave_index: int) -> void:
+func _round(epoch: int, count: int, campaign: bool, endless: bool, duo: bool, wave_index: int) -> void:
 	if mode != "connecting" and mode != "client":
 		return
 	_epoch = epoch
@@ -231,13 +232,15 @@ func _round(epoch: int, count: int, campaign: bool, duo: bool, wave_index: int) 
 	_own_state.clear()
 	_host_state.clear()
 	guest_id = multiplayer.get_unique_id()
-	game.count_index = clampi(count, 0, T.COUNTS.size() - 1)
-	game.empowered = T.START_EMPOWERED
+	game.endless = endless
 	game.run_enabled = campaign
+	game.count_index = 1 if endless else clampi(count, 0, T.COUNTS.size() - 1)
+	game.empowered = T.START_EMPOWERED
 	game.reset()
 	game.run.duo = duo
 	game.run.wave = wave_index
-	game.run.remaining = game.run.duration()
+	if campaign:
+		game.run.remaining = game.run.duration()
 	if campaign and (duo or wave_index > 1):
 		game.run.spawn(game.horde)
 	game.ground = Vector3.RIGHT * 2.0
@@ -322,7 +325,7 @@ func _action(epoch: int, action: int, direction: Vector3, movement: Vector3) -> 
 		if dedicated and (finished or fallen):
 			restart()
 		return
-	if game.run_enabled and (not game.in_fight() or action == 5):
+	if (game.run_enabled or game.endless) and (not game.in_fight() or action == 5):
 		return
 	var heading := _flat(direction)
 	if not heading.is_zero_approx():
@@ -545,7 +548,7 @@ func _draw_view(view, state: PackedFloat32Array, at: Vector3, facing: Vector3, d
 	view.rotation.y = atan2(-facing.x, -facing.z)
 	view.combo = maxi(0, int(state[9]))%3
 	view.style = 1 if state[9]>=3 else 0
-	view.reach_scale = 1.0 + 0.1 * state[32]
+	view.reach_scale = (T.ENDLESS_REACH if game.endless else 1.0) * (1.0 + 0.1 * state[32])
 	var move := Vector3(state[5], 0, state[6])
 	var swing := 1.0 if state[11] > 0 else state[8]
 	view.pose(dt, move.length_squared() > 0.0001, bool(state[13]), swing,
@@ -595,6 +598,10 @@ func _fx_packet(epoch: int, guest_slot: bool, data: PackedFloat32Array) -> void:
 			10: game.audio.play("wind", value)
 			8:
 				game.fx.wave(Vector3(at.x, 0, at.z), dir, value, T.WAVE_TIME, at.y)
+				if game.endless:
+					if own:
+						game.rig.shake = maxf(game.rig.shake, T.SHAKE * 1.5)
+					impact_sound = "vortex"
 			7:
 				game.fx.dash(at, dir, value)
 				impact_sound = "dash"
