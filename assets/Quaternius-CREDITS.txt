@@ -1,0 +1,22 @@
+RIFT - Swordsman.glb
+Original models, textures, rig and animations by Quaternius.
+CC0 1.0 Universal - https://creativecommons.org/publicdomain/zero/1.0/
+
+Modular Character Outfits - Fantasy (Ranger)
+https://quaternius.com/packs/modularcharacteroutfitsfantasy.html
+Universal Base Characters (male head, eyes, eyebrows)
+https://quaternius.com/packs/universalbasecharacters.html
+Universal Animation Library and Universal Animation Library 2
+https://quaternius.com/packs/universalanimationlibrary.html
+https://quaternius.com/packs/universalanimationlibrary2.html
+
+Distribution source for the converted Quaternius GLBs
+https://github.com/marginsystems/the-lost-storm/tree/main/public/models
+wear/man/ranger.glb
+characters/man.glb
+animations/universal/ (Sword_Idle, Sword_Combo_A/B/C, Sword_Dash, Sword_Slam,
+Sword_Sweep, Sprint_Loop, Jog_Fwd_Loop, Leap, Jump_Land)
+
+RIFT combines selected skinned parts and clips in one GLB, decompresses
+geometry and omits unused morphs. Cloth dyes, the animated RIFT cape, sword
+and combat synchronization are implemented at runtime.
