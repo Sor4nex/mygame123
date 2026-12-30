@@ -28,6 +28,8 @@ var finisher_rank := 0
 # Endless mode: the third swing launches an explosive wave even without the perk.
 var wave_explodes := false
 var elite_resistance := false
+# Optional standalone dojo lab; null keeps every legacy path untouched.
+var dojo = null
 var total := 0
 var last := 0
 var best := 0
@@ -86,6 +88,12 @@ func strike(at: Vector3, direction: Vector3, power: bool) -> bool:
 	swing = 0.0
 	cooldown = T.SWING_CD
 	# The swing lands immediately in a wide cone toward the clicked direction.
+	if dojo != null:
+		swung.emit(power)
+		var dojo_battle = dojo.battle
+		if dojo_battle != null:
+			dojo_battle.strike(self, dojo, at, facing, power)
+			return true
 	_previous = crowd.positions.duplicate()
 	swung.emit(power)
 	var damage: int = profile.power_damage if power else profile.damage[combo]
@@ -122,9 +130,21 @@ func circle(at: Vector3, slam: bool, look := Vector3.FORWARD) -> bool:
 		cooldown = T.SPIN_TIME
 	else:
 		cooldown = 0.28
-	var radius := (T.SLAM_RADIUS if slam else T.RING_RADIUS) * reach_scale
+	var dojo_battle: Variant = null
+	var has_dojo_battle: bool = false
+	if dojo != null:
+		dojo_battle = dojo.battle
+		has_dojo_battle = dojo_battle != null
+	var radius: float = T.SLAM_RADIUS if slam else T.RING_RADIUS
+	if not has_dojo_battle:
+		radius *= reach_scale
+	elif slam:
+		radius = float(dojo_battle.slam_radius(dojo, radius))
 	_expires = -1.0
 	radial.emit(at, radius, slam)
+	if has_dojo_battle:
+		dojo_battle.circle(self, dojo, at, slam, radius, serial)
+		return true
 	# Both slam and whirlwind resolve instantly; the spin is only the follow-up visual.
 	_area(at, radius, serial, -1, T.SLAM_DAMAGE if slam else T.RING_DAMAGE,
 		T.SLAM_PUSH if slam else T.RING_PUSH, slam)

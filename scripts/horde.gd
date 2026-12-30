@@ -37,6 +37,8 @@ var alive := PackedByteArray()
 var health := PackedInt32Array()
 var heavy := PackedByteArray()
 var variant := PackedByteArray()
+var life_ids := PackedInt32Array()
+var elite_hp_override := 0
 var living := 0
 var second_damage := 0
 var respawn_time := RESPAWN_TIME
@@ -67,6 +69,7 @@ var _speed := 3.0
 var _contact_wait := 0.0
 var _second_contact_wait := 0.0
 var _elapsed := 0.0
+var _next_life_id := 0
 var _rng := RandomNumberGenerator.new()
 var _view: EnemyView
 
@@ -117,10 +120,14 @@ func _living_reset(count: int) -> void:
 	health.resize(count)
 	heavy.resize(count)
 	variant.resize(count)
+	life_ids.resize(count)
+	_next_life_id = 0
 	for i in count:
 		heavy[i] = int(i % _armor_interval == _armor_interval - 1)
 		variant[i] = VARIANT_ARMORED if heavy[i] != 0 else VARIANT_GRUNT
 		health[i] = variant_max_health(variant[i])
+		life_ids[i] = _next_life_id
+		_next_life_id += 1
 	living = count
 	_respawn.resize(count)
 	_respawn.fill(0.0)
@@ -322,7 +329,7 @@ func place(i: int, pos: Vector3) -> void:
 func variant_max_health(v: int) -> int:
 	match v:
 		VARIANT_RUNNER: return RUNNER_HP
-		VARIANT_ELITE: return ELITE_HP
+		VARIANT_ELITE: return elite_hp_override if elite_hp_override > 0 else ELITE_HP
 		VARIANT_ARMORED: return T.HEAVY_HP
 		_: return T.GRUNT_HP
 
@@ -487,6 +494,8 @@ func _tick_respawns(delta: float) -> void:
 		_velocities[i] = Vector3.ZERO
 		_headings[i] = atan2(-positions[i].x, -positions[i].z)
 		health[i] = max_health_at(i)
+		life_ids[i] = _next_life_id
+		_next_life_id += 1
 		_slam_timer[i] = 0.0
 		_slam_cd[i] = 0.0
 		_slam_lock[i] = Vector3.ZERO

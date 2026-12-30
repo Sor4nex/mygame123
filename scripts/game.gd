@@ -11,6 +11,8 @@ const Progress := preload("res://scripts/run_progress.gd")
 var run_enabled := true
 var showcase = null
 var builds = null
+var lab = null
+var dojo_ui = null
 var endless := false
 var run := WaveRun.new()
 var progress := Progress.new()
@@ -79,7 +81,16 @@ func _ready() -> void:
 	_test = "--bench" in args or preview or "--smoke" in args
 	endless = endless or "--endless" in args
 	run_enabled = run_enabled and not _test and not ("--sandbox" in args) and not endless
-	if "--showcase" in args and not dedicated and not ("--sandbox" in args) and not endless and not _test:
+	if "--dojo" in args and not dedicated and not ("--sandbox" in args) and not endless and not _test:
+		showcase = Showcase.new()
+		builds = null
+		lab = preload("res://scripts/dojo.gd").new()
+		lab.roll_specs()
+		run_enabled = true
+		dojo_ui = preload("res://scripts/dojo_ui.gd").new()
+		layer.add_child(dojo_ui)
+		dojo_ui.setup(self)
+	elif "--showcase" in args and not dedicated and not ("--sandbox" in args) and not endless and not _test:
 		showcase = Showcase.new()
 		builds = preload("res://scripts/showcase_builds.gd").new()
 		run_enabled = true
@@ -129,6 +140,8 @@ func reset() -> void:
 		empowered = false
 		showcase.configure(self)
 		combat.elite_resistance = int(showcase.stage) == 2
+		if lab != null:
+			lab.configure(self)
 		if builds != null:
 			builds.configure(self, showcase.stage)
 		_show_hero(0, false)
@@ -214,13 +227,13 @@ func in_fight() -> bool:
 
 # Showcase stages gate moves; legacy, endless, sandbox and five-wave modes keep every move available.
 func can_dash() -> bool:
-	return showcase == null or showcase.stage >= 1
+	return lab != null or showcase == null or showcase.stage >= 1
 
 func can_spin() -> bool:
-	return showcase == null or showcase.stage >= 1
+	return lab != null or showcase == null or showcase.stage >= 1
 
 func can_slam() -> bool:
-	return showcase == null or showcase.stage >= 2
+	return lab != null or showcase == null or showcase.stage >= 2
 
 func _reset_actor() -> void:
 	rig.orbit(false)
@@ -246,6 +259,7 @@ func _reset_actor() -> void:
 	blast_cd = 0
 	_last_shaken = -1
 	_queued_aim = Vector3.ZERO
+	_queued_power = false
 	hp = T.HP
 	hero.show()
 	suspended = false
@@ -388,6 +402,14 @@ func _net_effect(kind: int, at: Vector3, dir := Vector3.ZERO, value := 0.0) -> v
 		net.queue_effect(-kind if is_guest_actor else kind, at, dir, value)
 
 func _input(event: InputEvent) -> void:
+	if lab != null and dojo_ui != null:
+		var handled: bool = bool(dojo_ui.handle(event))
+		if handled:
+			return
+	if lab != null and String(lab.menu) != "":
+		_queued_aim = Vector3.ZERO
+		_queued_power = false
+		return
 	if _test or is_guest_actor or not online_menu:
 		return
 	if event is InputEventKey and event.pressed and not event.echo and (
@@ -476,6 +498,10 @@ func _input(event: InputEvent) -> void:
 				MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT:
 					# Aim at the clicked point even during a swing so buffered clicks keep their direction.
 					aim = rig.direction(ground, event.position, aim)
+					if lab != null and event.button_index == MOUSE_BUTTON_LEFT and int(lab.spec) == 3 and not rig.rotating:
+						var point: Vector3 = Land.cursor(rig.global_position, rig.project_ray_normal(event.position))
+						point.y = 0.0
+						lab.aim_point = point
 					_dispatch_action(2 if event.button_index == MOUSE_BUTTON_RIGHT else 1)
 	if event is InputEventMouseMotion and rig.rotating:
 		rig.drag(event.relative)
@@ -558,6 +584,8 @@ func evade(move: Vector3) -> void:
 	_dash_carry = Vector3.ZERO
 	if builds != null:
 		builds.on_dash(self)
+	if lab != null:
+		lab.on_dash(self)
 	var end := ground
 	for i in 10:
 		end = Land.slide(end, end + dash_dir * _dash_travel(T.DASH_TIME) / 10.0, height).limit_length(T.ARENA - 0.75)
@@ -574,6 +602,10 @@ func _physics_process(dt: float) -> void:
 		net.tick(dt)
 		return
 	if online_menu and online_menu.opened:
+		return
+	if lab != null and String(lab.menu) != "":
+		_queued_aim = Vector3.ZERO
+		_queued_power = false
 		return
 	if suspended or not combat:
 		return
@@ -610,6 +642,8 @@ func simulate(dt: float, move: Vector3) -> void:
 		showcase.step(self, dt, vulnerable)
 	if builds != null:
 		builds.step(self, dt)
+	if lab != null:
+		lab.step(self, dt)
 	_apply_damage(hurt)
 
 func _step_actor(dt: float, move: Vector3) -> bool:
@@ -653,6 +687,8 @@ func _step_actor(dt: float, move: Vector3) -> bool:
 	return height < 0.55 and not guarded and not diving and impact <= 0
 
 func _apply_damage(damage: int) -> void:
+	if damage > 0 and lab != null and bool(lab.invincible):
+		return
 	if damage > 0:
 		hp = maxi(0, hp - damage)
 		pain = 0.28
@@ -701,8 +737,13 @@ func _show_hero(dt: float, moving: bool, move := Vector3.ZERO) -> void:
 	hero.rotation.y = atan2(-facing.x, -facing.z)
 	hero.style = combat.style
 	hero.combo = combat.combo
-	if showcase != null and combat.has_method("blade_radius"):
-		hero.reach_scale = float(combat.blade_radius()) / T.SWING_RADIUS
+	if lab != null:
+		hero.reach_scale = 1.0
+		hero.dojo_radius = float(combat.blade_radius())
 	else:
-		hero.reach_scale = combat.reach_scale
+		hero.dojo_radius = 0.0
+		if showcase != null and combat.has_method("blade_radius"):
+			hero.reach_scale = float(combat.blade_radius()) / T.SWING_RADIUS
+		else:
+			hero.reach_scale = combat.reach_scale
 	hero.pose(dt, moving, jumping, 1.0 if impact > 0 else combat.swing, combat.charged if combat.swing >= 0 else empowered, diving or impact > 0, combat.swing if combat.spinning else -1.0, dash > 0, move.rotated(Vector3.UP, -hero.rotation.y))

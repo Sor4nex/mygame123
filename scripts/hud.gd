@@ -6,12 +6,22 @@ const T := preload("res://scripts/tuning.gd")
 const WaveRun := preload("res://scripts/wave_run.gd")
 const Progress := preload("res://scripts/run_progress.gd")
 const EnemyHealthBars := preload("res://scripts/enemy_health_bars.gd")
+const Horde := preload("res://scripts/horde.gd")
+const DojoView := preload("res://scripts/dojo_view.gd")
+const DojoCards := preload("res://scripts/dojo_cards.gd")
+const DojoRules := preload("res://scripts/dojo_rules.gd")
 const INK := Color("0c1420ed")
 const IVORY := Color("fff3dc")
 const GOLD := Color("f6c67c")
 const AQUA := Color("6cf7df")
+const ORANGE := Color("ff9a58")
+const VIOLET := Color("b58cff")
+const CRIMSON := Color("ff6f7d")
 const DUST := Color("b7c8d6")
 const LINE := Color("6c858c")
+const DOJO_SCHOOLS := DojoCards.SPEC_NAMES
+const DOJO_SCHOOL_COLORS := [Color("f6c67c"), Color("6cf7df"), Color("ff9a58"), Color("b58cff")]
+const DOJO_EFFECT_LIMIT := 96
 const SHOWCASE_TABS := ["1  НАЧАЛО", "2  СЕРЕДИНА", "3  ФИНАЛ"]
 const SHOWCASE_BUILDS := ["Усиленный клинок", "Дуэлянт", "Натиск", "Гроза"]
 const SHOWCASE_BENEFITS := [
@@ -31,6 +41,8 @@ var streak: Streak
 var health_bars := EnemyHealthBars.new()
 var font := SystemFont.new()
 var heavy := SystemFont.new()
+var _dojo_view: DojoView = null
+var _dojo_menu_was_open: bool = false
 
 func setup(game) -> void:
 	g = game
@@ -45,9 +57,52 @@ func setup(game) -> void:
 
 func _process(delta: float) -> void:
 	if g and g.combat:
+		var dojo: bool = _is_dojo()
+		var menu_open: bool = dojo and String(g.lab.menu) != ""
+		if dojo:
+			_ensure_dojo_view()
+		else:
+			_release_dojo_view()
+		if menu_open:
+			if not _dojo_menu_was_open:
+				_dojo_menu_was_open = true
+				queue_redraw()
+			return
+		if _dojo_menu_was_open:
+			_dojo_menu_was_open = false
+			queue_redraw()
 		streak.step(delta, g)
 		health_bars.step(delta, g)
 	queue_redraw()
+
+func _is_dojo() -> bool:
+	return g != null and "lab" in g and g.lab != null
+
+func _release_dojo_view() -> void:
+	if _dojo_view == null:
+		return
+	if is_instance_valid(_dojo_view):
+		_dojo_view.queue_free()
+	_dojo_view = null
+
+func _exit_tree() -> void:
+	_release_dojo_view()
+
+func _ensure_dojo_view() -> void:
+	var lab: Variant = g.lab
+	if int(lab.spec) != 3:
+		_release_dojo_view()
+		return
+	if _dojo_view != null and is_instance_valid(_dojo_view):
+		return
+	_dojo_view = null
+	if g == null or not g.is_inside_tree():
+		return
+	var view: DojoView = DojoView.new()
+	view.name = "DojoShadowView"
+	g.add_child(view)
+	view.bind(g as Node3D)
+	_dojo_view = view
 
 func _label(at: Vector2, value: String, px: int, color: Color, bold := false, centered := false) -> void:
 	var face := heavy if bold else font
@@ -55,6 +110,23 @@ func _label(at: Vector2, value: String, px: int, color: Color, bold := false, ce
 		at.x -= roundf(face.get_string_size(value, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x * 0.5)
 	draw_string_outline(face, at, value, HORIZONTAL_ALIGNMENT_LEFT, -1, px, 4, Color(Color("07101bbd"), 0.74 * color.a))
 	draw_string(face, at, value, HORIZONTAL_ALIGNMENT_LEFT, -1, px, color)
+
+func _label_right(right: float, baseline: float, value: String, px: int, color: Color, bold := false) -> void:
+	var face := heavy if bold else font
+	var width: float = face.get_string_size(value, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x
+	_label(Vector2(right - width, baseline), value, px, color, bold)
+
+func _chunks(x: float, baseline: float, parts: Array, px: int) -> float:
+	var cursor: float = x
+	for part_value in parts:
+		var part: Array = part_value
+		var text: String = String(part[0])
+		var color: Color = part[1]
+		var bold: bool = bool(part[2]) if part.size() > 2 else false
+		_label(Vector2(cursor, baseline), text, px, color, bold)
+		var face: Font = heavy if bold else font
+		cursor += face.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x
+	return cursor
 
 func _panel(x: float, y: float, w: float, h: float, accent: Color) -> void:
 	var path := PackedVector2Array([Vector2(x+10,y), Vector2(x+w,y), Vector2(x+w,y+h-10), Vector2(x+w-10,y+h), Vector2(x,y+h), Vector2(x,y+10), Vector2(x+10,y)])
@@ -108,12 +180,18 @@ func _badge(center: Vector2, idx: int, key: String, title: String, remaining: fl
 	_label(center + Vector2(43,19), title, 17, IVORY)
 
 func _can_dash() -> bool:
+	if _is_dojo():
+		return true
 	return bool(g.can_dash()) if g.has_method("can_dash") else true
 
 func _can_slam() -> bool:
+	if _is_dojo():
+		return true
 	return bool(g.can_slam()) if g.has_method("can_slam") else true
 
 func _can_spin() -> bool:
+	if _is_dojo():
+		return true
 	return bool(g.can_spin()) if g.has_method("can_spin") else true
 
 func _blade_radius() -> float:
@@ -131,6 +209,10 @@ func _reticle() -> void:
 	var dir: Vector3 = g.combat.facing if g.combat.swing >= 0 else g.aim
 	var side := dir.cross(Vector3.UP)
 	var color := GOLD if g.empowered else AQUA
+	if _is_dojo():
+		var lab: Variant = g.lab
+		var spec: int = clampi(int(lab.spec), 0, 3)
+		color = DOJO_SCHOOL_COLORS[spec]
 	var rig: Camera3D = g.rig
 	var path := PackedVector2Array()
 	for i in 49:
@@ -161,6 +243,9 @@ func _reticle() -> void:
 
 func _draw() -> void:
 	if not g or not g.combat:
+		return
+	if _is_dojo():
+		_draw_dojo()
 		return
 	var mid := size.x * 0.5
 	var y := size.y
@@ -304,6 +389,719 @@ func _draw() -> void:
 			_label(Vector2(mid,y*0.5+82),"Продержались  %d:%02d" % [floori(survived / 60.0), survived % 60],20,AQUA,true,true)
 		_label(Vector2(mid,y*0.5+112),"Esc    Продолжить" if g.hp > 0 else ("Хост может начать новый раунд" if guest else "R    Начать заново"),21,IVORY,true,true)
 
+func _draw_dojo() -> void:
+	var lab: Variant = g.lab
+	var mid: float = size.x * 0.5
+	var spec: int = clampi(int(lab.spec), 0, 3)
+	var accent: Color = DOJO_SCHOOL_COLORS[spec]
+	var menu: String = String(lab.menu)
+	if menu != "":
+		return
+	if g.pain > 0:
+		draw_rect(Rect2(Vector2.ZERO, size), Color(1.0, 0.12, 0.08, g.pain * 0.36))
+	if g.hp > 0:
+		_reticle()
+	_draw_dojo_hazards()
+	if g.hp > 0:
+		_draw_dojo_effects()
+	health_bars.draw(self)
+	_dojo_top_left(lab, spec, accent)
+	_dojo_top_right()
+	_dojo_arena_badge(mid, lab, accent)
+	_dojo_slots_panel(lab, accent)
+	if streak.visible:
+		_draw_streak(mid)
+	_dojo_bottom(mid, accent)
+	if g.suspended or g.hp <= 0:
+		var center_y: float = size.y * 0.5
+		draw_rect(Rect2(Vector2.ZERO, size), Color("070f1cc2"))
+		_label(Vector2(mid, center_y - 72.0), "R   I   F   T", 24, AQUA, true, true)
+		_label(Vector2(mid, center_y), "Пауза" if g.hp > 0 else "Вы пали", 54, IVORY, true, true)
+		_label(Vector2(mid, center_y + 49.0), "Убито  %d     ·     Лучший удар  %d" % [g.combat.total, g.combat.best], 23, GOLD, true, true)
+		_label(Vector2(mid, center_y + 80.0), "%s   ·   Ур. %d" % [String(DOJO_SCHOOLS[spec]), int(lab.level)], 18, accent, true, true)
+		_label(Vector2(mid, center_y + 114.0), "Esc    Продолжить" if g.hp > 0 else "R    Начать заново", 21, IVORY, true, true)
+
+
+func _dojo_stage(lab: Variant) -> int:
+	var stage: int = -1
+	if "stage" in lab:
+		stage = int(lab.stage)
+	elif _showcase() != null and "stage" in _showcase():
+		stage = int(_showcase().stage)
+	if stage < 0:
+		var count: int = g.horde.positions.size()
+		stage = 0 if count <= 12 else (1 if count <= 80 else 2)
+	return clampi(stage, 0, 2)
+
+
+func _dojo_school_glyph(center: Vector2, spec: int, accent: Color) -> void:
+	match spec:
+		0:
+			draw_colored_polygon(PackedVector2Array([
+				center + Vector2(-5.5, 8.0), center + Vector2(4.5, -6.0), center + Vector2(9.5, -10.5),
+				center + Vector2(7.0, -4.5), center + Vector2(-4.5, 11.0)]), accent)
+			draw_line(center + Vector2(-12.0, 2.0), center + Vector2(-3.5, 10.5), accent, 2.6, true)
+			draw_line(center + Vector2(-6.0, 6.0), center + Vector2(-12.0, 12.0), accent, 3.6, true)
+		1:
+			draw_arc(center, 12.0, -2.6, 2.0, 28, accent, 2.6, true)
+			draw_arc(center, 7.0, 0.3, 5.0, 24, accent, 2.0, true)
+			_diamond(center, 4.0, accent, true)
+		2:
+			for k in 2:
+				var offset: Vector2 = Vector2(-3.0 + float(k) * 7.0, 0.0)
+				draw_polyline(PackedVector2Array([
+					center + offset + Vector2(-5.0, -11.0), center + offset + Vector2(5.0, 0.0),
+					center + offset + Vector2(-5.0, 11.0)]), accent, 3.0, true)
+		_:
+			_diamond(center + Vector2(-4.0, 3.0), 11.0, Color(accent, 0.42), false)
+			_diamond(center + Vector2(3.5, -2.0), 11.0, accent, false)
+			_diamond(center + Vector2(3.5, -2.0), 4.0, accent, true)
+
+
+func _dojo_top_left(lab: Variant, spec: int, accent: Color) -> void:
+	var px: float = 28.0
+	var py: float = 22.0
+	var pw: float = 392.0
+	var ph: float = 120.0
+	_panel(px, py, pw, ph, accent)
+	var icon: Vector2 = Vector2(px + 40.0, py + 42.0)
+	_diamond(icon, 27.0, Color(accent, 0.17), true)
+	_diamond(icon, 27.0, accent, false)
+	_dojo_school_glyph(icon, spec, accent)
+	var title_x: float = px + 80.0
+	var school: String = String(DOJO_SCHOOLS[spec])
+	var level: int = int(lab.level)
+	var level_text: String = "Ур. %d" % level
+	var hp_text: String = "%d / %d" % [int(g.hp), T.HP]
+	var hp_w: float = heavy.get_string_size(hp_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x
+	var level_w: float = heavy.get_string_size(level_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x
+	var cluster_w: float = pw - 80.0 - 16.0
+	var name_max: float = maxf(40.0, cluster_w - hp_w - level_w - 20.0)
+	var title_px: int = DojoCards.fit_size(heavy, school, name_max, 21, 14)
+	var name_w: float = heavy.get_string_size(school, HORIZONTAL_ALIGNMENT_LEFT, -1, title_px).x
+	_label(Vector2(title_x, py + 30.0), school, title_px, accent, true)
+	_label(Vector2(title_x + name_w + 10.0, py + 30.0), level_text, 16, IVORY, true)
+	_label_right(px + pw - 16.0, py + 30.0, hp_text, 16, IVORY, true)
+	var bar_x: float = px + 80.0
+	var bar_w: float = pw - 80.0 - 16.0
+	var bar_y: float = py + 39.0
+	draw_rect(Rect2(bar_x, bar_y, bar_w, 13.0), Color("432b38"))
+	var ratio: float = clampf(float(g.hp) / float(T.HP), 0.0, 1.0)
+	draw_rect(Rect2(bar_x, bar_y, bar_w * ratio, 13.0), Color("e75754"))
+	draw_rect(Rect2(bar_x, bar_y, bar_w * ratio, 3.0), Color("ff9380"))
+	for i in range(1, 10):
+		draw_line(Vector2(bar_x + i * bar_w / 10.0, bar_y), Vector2(bar_x + i * bar_w / 10.0, bar_y + 13.0), INK, 2)
+	var invincible: bool = bool(lab.invincible)
+	var foes: int = g.horde.positions.size()
+	var status_parts: Array = []
+	status_parts.append(["Неуязвим" if invincible else "Уязвим", AQUA if invincible else ORANGE, true])
+	status_parts.append(["  ·  Арена %d м  ·  %d врагов" % [roundi(T.ARENA), foes], DUST, false])
+	_chunks(bar_x, py + 70.0, status_parts, 14)
+	var mechanic: Array = []
+	var combat_damage: Array = g.combat.profile.damage
+	var damage_scale: float = float(g.combat.damage_scale)
+	var finisher_damage: int = roundi(float(combat_damage[2]) * damage_scale)
+	mechanic.append(["3-й удар %d" % finisher_damage, GOLD, true])
+	if spec == 0:
+		var tier: int = DojoRules.wave_tier(level)
+		if tier >= 0:
+			var wave_percent: int = roundi(DojoRules.wave_pct(tier) * 100.0)
+			mechanic.append(["  ·  Волна %d%%" % wave_percent, GOLD, true])
+	var battle: Variant = lab.battle
+	if battle != null:
+		var impulse: bool = bool(battle.impulse)
+		if impulse or spec == 2:
+			mechanic.append(["  ·  Импульс " + ("готов" if impulse else "—"), ORANGE if impulse else LINE, impulse])
+		var shadow_time: float = float(battle.shadow_time)
+		if shadow_time > 0.0 or spec == 3:
+			mechanic.append(["  ·  Тень %.1fс" % maxf(shadow_time, 0.0), VIOLET if shadow_time > 0.0 else LINE, shadow_time > 0.0])
+		if spec == 1:
+			if int(battle.focus) >= 0:
+				var focus_stacks: int = clampi(int(battle.stacks), 0, 5)
+				mechanic.append(["  ·  Концентрация • %d/5" % focus_stacks, AQUA, true])
+			else:
+				mechanic.append(["  ·  Цель — капитан с короной", DUST, false])
+	_chunks(bar_x, py + 98.0, mechanic, 14)
+
+
+func _dojo_top_right() -> void:
+	var rx: float = size.x - 372.0
+	_panel(rx, 26.0, 344.0, 82.0, GOLD)
+	var kills: int = int(g.combat.total)
+	for i in 3:
+		var x: float = rx + 58.0 + float(i) * 114.0
+		if i > 0:
+			draw_line(Vector2(x - 57.0, 44.0), Vector2(x - 57.0, 91.0), Color(LINE, 0.5))
+		var heading: String = ["ВРАГИ", "ЗА УДАР", "УБИТО"][i]
+		_label(Vector2(x, 55.0), heading, 14, DUST, true, true)
+		var value_text: String = str([int(g.horde.living), int(g.combat.last), kills][i])
+		_label(Vector2(x, 90.0), value_text, 28, GOLD if i == 1 else IVORY, true, true)
+	var fps_text: String = ("RIFT " + str(ProjectSettings.get_setting("application/config/version"))) if g.preview else ("%d FPS" % Engine.get_frames_per_second())
+	_label(Vector2(size.x - 117.0, 132.0), fps_text, 16, DUST, true)
+
+
+func _dojo_arena_badge(mid: float, lab: Variant, accent: Color) -> void:
+	var w: float = 224.0
+	var x: float = mid - w * 0.5
+	if x < 432.0 or x + w > size.x - 384.0:
+		return
+	_panel(x, 22.0, w, 64.0, accent)
+	var stage: int = _dojo_stage(lab)
+	_label(Vector2(mid, 47.0), "АРЕНА %d / 3" % (stage + 1), 17, accent, true, true)
+	_label(Vector2(mid, 68.0), DojoCards.arena_summary(stage), 13, DUST, false, true)
+
+
+func _dojo_slots_panel(lab: Variant, accent: Color) -> void:
+	var ranks: PackedInt32Array = lab.ranks
+	var learned: Array[int] = []
+	for i in mini(ranks.size(), DojoCards.SKILL_COUNT):
+		if int(ranks[i]) > 0:
+			learned.append(i)
+	if learned.size() > DojoCards.MAX_SLOTS:
+		learned.resize(DojoCards.MAX_SLOTS)
+	var count: int = learned.size()
+	var header_left: String = "НАВЫКИ  %d / %d" % [int(lab.used()), DojoCards.MAX_SLOTS]
+	var header_right: String = "TAB"
+	var pad_x: float = 16.0
+	var row_h: float = 24.0
+	var header_h: float = 34.0
+	var header_w: float = heavy.get_string_size(header_left, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
+	var tab_w: float = heavy.get_string_size(header_right, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
+	var w: float = maxf(header_w + tab_w + 46.0, 210.0)
+	for skill in learned:
+		var name_text: String = DojoCards.skill_name(skill)
+		var rank_text: String = "ранг %d" % int(ranks[skill])
+		var name_w: float = heavy.get_string_size(name_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
+		var rank_w: float = font.get_string_size(rank_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
+		w = maxf(w, pad_x * 2.0 + 36.0 + name_w + rank_w)
+	w = minf(w, 320.0)
+	var h: float = header_h + float(count) * row_h + (6.0 if count > 0 else 4.0)
+	var x: float = 28.0
+	var y: float = 158.0
+	_panel(x, y, w, h, accent)
+	_label(Vector2(x + pad_x, y + 23.0), header_left, 13, DUST, true)
+	_label_right(x + w - pad_x, y + 23.0, header_right, 13, accent, true)
+	if count == 0:
+		return
+	draw_line(Vector2(x + pad_x, y + header_h - 2.0), Vector2(x + w - pad_x, y + header_h - 2.0), Color(LINE, 0.28), 1.0)
+	for row in count:
+		var skill: int = learned[row]
+		var cy: float = y + header_h + float(row) * row_h + row_h * 0.5
+		var school: int = clampi(DojoCards.skill_school(skill), 0, DOJO_SCHOOL_COLORS.size() - 1)
+		var dot: Color = DOJO_SCHOOL_COLORS[school]
+		_diamond(Vector2(x + pad_x + 4.0, cy), 4.5, dot, true)
+		_label(Vector2(x + pad_x + 18.0, cy + 4.5), DojoCards.skill_name(skill), 13, IVORY, true)
+		_label_right(x + w - pad_x, cy + 4.5, "ранг %d" % int(ranks[skill]), 12, accent, false)
+
+
+func _dojo_bottom(mid: float, accent: Color) -> void:
+	var y: float = size.y
+	var by: float = y - 68.0
+	_panel(mid - 365.0, by - 45.0, 730.0, 90.0, accent)
+	var actions: Array = []
+	actions.append([0, "ЛКМ", "Обвал" if g.jumping else "Взмах", 0.0 if g.jumping else float(g.combat.cooldown), T.SWING_CD, accent])
+	actions.append([1, "ПКМ", "Вихрь", float(g.combat.ring_cd), T.RING_CD, AQUA])
+	actions.append([2, "ПРОБЕЛ", "Прыжок", float(g.jump_cd), T.JUMP_CD, GOLD])
+	actions.append([3, "SHIFT", "Рывок", float(g.dash_cd), T.DASH_CD, IVORY])
+	var action_gap: float = 34.0
+	var widths: Array[float] = []
+	var total_width: float = action_gap * maxf(0.0, float(actions.size() - 1))
+	for action_value in actions:
+		var action: Array = action_value
+		var width: float = _badge_width(String(action[1]), String(action[2]))
+		widths.append(width)
+		total_width += width
+	var cursor: float = mid - total_width * 0.5
+	for i in actions.size():
+		var action: Array = actions[i]
+		var tint: Color = action[5]
+		_badge(Vector2(cursor + 34.0, by), int(action[0]), String(action[1]), String(action[2]),
+			float(action[3]), float(action[4]), tint)
+		cursor += widths[i] + action_gap
+	_label(Vector2(mid, y - 130.0), "Q школа   ·   TAB навыки   ·   R заново   ·   1–3 арены   ·   Пробел + ЛКМ обвал", 16, IVORY, true, true)
+
+
+func _draw_dojo_hazards() -> void:
+	var h: Variant = g.horde
+	var camera: Camera3D = g.rig
+	if camera == null:
+		return
+	for i in h.positions.size():
+		if h.alive[i] == 0 or not bool(h.is_elite(i)):
+			continue
+		var t: float = float(h.slam_time(i))
+		if t <= 0.0 or t >= Horde.SLAM_WINDUP + Horde.SLAM_RECOVERY:
+			continue
+		var lock: Vector3 = h.slam_position(i)
+		var radius: float = Horde.SLAM_RADIUS
+		var alpha: float = 0.0
+		if t <= Horde.SLAM_WINDUP:
+			var p: float = t / Horde.SLAM_WINDUP
+			radius = lerpf(0.3, Horde.SLAM_RADIUS, p * p)
+			alpha = 0.30 + 0.52 * p
+			var outer: PackedVector2Array = _ground_loop(camera, lock, Horde.SLAM_RADIUS, 40)
+			if outer.size() >= 3:
+				draw_polyline(_closed_copy(outer), Color(1.0, 0.58, 0.52, 0.55), 1.8, true)
+		else:
+			var q: float = (t - Horde.SLAM_WINDUP) / Horde.SLAM_RECOVERY
+			alpha = 0.82 * (1.0 - q)
+		var loop: PackedVector2Array = _ground_loop(camera, lock, radius, 40)
+		if loop.size() >= 3:
+			draw_polyline(_closed_copy(loop), Color(1.0, 0.22, 0.12, alpha), 2.4, true)
+		var center_world: Vector3 = Land.surface(lock) + Vector3.UP * 0.07
+		var center: Vector2 = _project_point(camera, center_world)
+		if _valid_point(center):
+			draw_circle(center, 4.0, Color(1.0, 0.20, 0.12, alpha * 0.7))
+
+
+func _clamp_screen(point: Vector2) -> Vector2:
+	return Vector2(clampf(point.x, -220.0, size.x + 220.0), clampf(point.y, -180.0, size.y + 180.0))
+
+
+func _valid_point(point: Vector2) -> bool:
+	return is_finite(point.x) and is_finite(point.y)
+
+
+func _project_point(camera: Camera3D, world: Vector3) -> Vector2:
+	if camera == null or camera.is_position_behind(world):
+		return Vector2(INF, INF)
+	var point: Vector2 = camera.unproject_position(world)
+	if not _valid_point(point):
+		return Vector2(INF, INF)
+	return _clamp_screen(point)
+
+
+func _ground_loop(camera: Camera3D, center: Vector3, radius: float, segments: int, a0: float = 0.0, a1: float = TAU) -> PackedVector2Array:
+	var points := PackedVector2Array()
+	if camera == null or radius <= 0.0001 or segments < 3:
+		return points
+	var base: Vector3 = Land.surface(center)
+	for i in segments:
+		var angle: float = lerpf(a0, a1, float(i) / float(segments))
+		var world: Vector3 = Land.surface(base + Vector3(cos(angle), 0.0, sin(angle)) * radius) + Vector3.UP * 0.045
+		if camera.is_position_behind(world):
+			return PackedVector2Array()
+		var point: Vector2 = camera.unproject_position(world)
+		if not _valid_point(point):
+			return PackedVector2Array()
+		points.append(_clamp_screen(point))
+	return points
+
+
+func _closed_copy(points: PackedVector2Array) -> PackedVector2Array:
+	var result := PackedVector2Array()
+	if points.is_empty():
+		return result
+	result.resize(points.size() + 1)
+	for i in points.size():
+		result[i] = points[i]
+	result[points.size()] = points[0]
+	return result
+
+
+func _safe_fill(points: PackedVector2Array, color: Color) -> void:
+	if points.size() < 3:
+		return
+	var triangles: PackedInt32Array = Geometry2D.triangulate_polygon(points)
+	if triangles.size() < 3:
+		return
+	var count: int = points.size()
+	var i: int = 0
+	while i + 2 < triangles.size():
+		var ia: int = triangles[i]
+		var ib: int = triangles[i + 1]
+		var ic: int = triangles[i + 2]
+		i += 3
+		if ia < 0 or ib < 0 or ic < 0 or ia >= count or ib >= count or ic >= count:
+			continue
+		var a: Vector2 = points[ia]
+		var b: Vector2 = points[ib]
+		var c: Vector2 = points[ic]
+		if absf((b - a).cross(c - a)) <= 0.0001:
+			continue
+		draw_colored_polygon(PackedVector2Array([a, b, c]), color)
+
+
+func _flat_dir(dir: Vector3) -> Vector3:
+	var flat := Vector3(dir.x, 0.0, dir.z)
+	if flat.length_squared() < 0.0001:
+		return Vector3.FORWARD
+	return flat.normalized()
+
+
+func _draw_dojo_effects() -> void:
+	var lab: Variant = g.lab
+	var battle: Variant = lab.battle
+	if battle == null:
+		return
+	var effects: Array = battle.effects
+	if effects.is_empty():
+		return
+	var camera: Camera3D = g.rig
+	if camera == null:
+		return
+	var total: int = effects.size()
+	var first: int = maxi(0, total - DOJO_EFFECT_LIMIT)
+	for idx in range(first, total):
+		var raw: Variant = effects[idx]
+		if not (raw is Dictionary):
+			continue
+		var effect: Dictionary = raw
+		var kind: String = String(effect.get("kind", ""))
+		var age: float = float(effect.get("age", 0.0))
+		var life: float = float(effect.get("life", 0.0))
+		if life <= 0.0 or age < 0.0:
+			continue
+		var u: float = clampf(age / life, 0.0, 1.0)
+		var at: Vector3 = effect.get("at", Vector3.ZERO)
+		var dir: Vector3 = effect.get("dir", Vector3.ZERO)
+		var radius: float = float(effect.get("radius", 0.0))
+		match kind:
+			"wave":
+				_fx_wave(camera, at, dir, radius, u)
+			"split":
+				_fx_split(camera, at, radius, u)
+			"fire":
+				_fx_fire(camera, at, dir, radius, u, age)
+			"gravity":
+				_fx_gravity(camera, at, radius, u)
+			"bleed":
+				_fx_bleed(camera, at, radius, u)
+			"echo":
+				_fx_echo(camera, at, dir, radius, u)
+			"delayed":
+				_fx_delayed(camera, at, dir, radius, u)
+			"execute":
+				_fx_execute(camera, at, dir, radius, u)
+			"shadow":
+				_fx_shadow(camera, at, dir, radius, u)
+
+
+func _fx_wave(camera: Camera3D, at: Vector3, dir: Vector3, radius: float, u: float) -> void:
+	var r: float = clampf(radius, 0.4, 18.0)
+	var flat: Vector3 = _flat_dir(dir)
+	var side: Vector3 = flat.cross(Vector3.UP).normalized()
+	var fade: float = pow(clampf(1.0 - u, 0.0, 1.0), 0.85)
+	if fade <= 0.001:
+		return
+	var base: Vector3 = Land.surface(at)
+	var outer := PackedVector2Array()
+	var inner := PackedVector2Array()
+	var bright := PackedVector2Array()
+	var valid: bool = true
+	var segments: int = 22
+	for i in range(segments + 1):
+		var s: float = clampf((float(i) / float(segments)) * 2.0 - 1.0, -1.0, 1.0)
+		var curve: float = maxf(0.0, 1.0 - s * s)
+		var forward_out: float = r * 0.34 * curve
+		var forward_in: float = forward_out - r * (0.03 + 0.14 * pow(curve, 0.7))
+		var p_out: Vector3 = Land.surface(base + side * (s * r) + flat * forward_out) + Vector3.UP * 0.055
+		var p_in: Vector3 = Land.surface(base + side * (s * r) + flat * forward_in) + Vector3.UP * 0.05
+		var p_hot: Vector3 = Land.surface(base + side * (s * r * 0.98) + flat * (r * 0.28 * curve)) + Vector3.UP * 0.065
+		var po: Vector2 = _project_point(camera, p_out)
+		var pi: Vector2 = _project_point(camera, p_in)
+		var ph: Vector2 = _project_point(camera, p_hot)
+		if not _valid_point(po) or not _valid_point(pi) or not _valid_point(ph):
+			valid = false
+			break
+		outer.append(po)
+		inner.append(pi)
+		bright.append(ph)
+	if not valid or outer.size() < 3:
+		return
+	var polygon := PackedVector2Array()
+	polygon.append_array(outer)
+	for i in range(inner.size() - 1, -1, -1):
+		polygon.append(inner[i])
+	_safe_fill(polygon, Color(GOLD, 0.12 * fade))
+	draw_polyline(outer, Color(GOLD, 0.88 * fade), 2.4, true)
+	draw_polyline(inner, Color(ORANGE, 0.55 * fade), 1.2, true)
+	draw_polyline(bright, Color(1.0, 0.95, 0.78, 0.84 * fade), 1.4, true)
+	_diamond(outer[0], 2.6, Color(1.0, 0.96, 0.82, 0.85 * fade), true)
+	_diamond(outer[outer.size() - 1], 2.6, Color(1.0, 0.96, 0.82, 0.85 * fade), true)
+
+
+func _fx_split(camera: Camera3D, at: Vector3, radius: float, u: float) -> void:
+	var r: float = clampf(radius, 0.3, 6.0)
+	var fade: float = pow(clampf(1.0 - u, 0.0, 1.0), 1.3) * smoothstep(0.0, 0.08, u)
+	if fade <= 0.001:
+		return
+	var grow: float = 0.35 + 0.65 * (1.0 - pow(1.0 - u, 2.0))
+	var rr: float = r * grow
+	var loop: PackedVector2Array = _ground_loop(camera, at, rr, 24)
+	if loop.size() >= 3:
+		_safe_fill(loop, Color(ORANGE, 0.10 * fade))
+		draw_polyline(_closed_copy(loop), Color(GOLD, 0.86 * fade), 2.0, true)
+	var inner: PackedVector2Array = _ground_loop(camera, at, rr * 0.62, 18)
+	if inner.size() >= 3:
+		draw_polyline(_closed_copy(inner), Color(1.0, 0.94, 0.76, 0.45 * fade), 1.2, true)
+	var base: Vector3 = Land.surface(at)
+	for i in 6:
+		var angle: float = TAU * float(i) / 6.0 + 0.35
+		var radial: Vector3 = Vector3(cos(angle), 0.0, sin(angle))
+		var p0: Vector2 = _project_point(camera, Land.surface(base + radial * rr * 0.45) + Vector3.UP * 0.055)
+		var p1: Vector2 = _project_point(camera, Land.surface(base + radial * rr * 0.92) + Vector3.UP * 0.055)
+		if _valid_point(p0) and _valid_point(p1):
+			draw_line(p0, p1, Color(GOLD, 0.55 * fade), 1.5, true)
+
+
+func _fx_fire(camera: Camera3D, at: Vector3, dir: Vector3, radius: float, u: float, age: float) -> void:
+	var r: float = clampf(radius, 0.2, 2.2)
+	var flat := Vector3(dir.x, 0.0, dir.z)
+	var length: float = flat.length()
+	var fade: float = 1.0 - smoothstep(0.55, 1.0, u)
+	if fade <= 0.001:
+		return
+	var base: Vector3 = Land.surface(at)
+	if length <= 0.15:
+		var glow: PackedVector2Array = _ground_loop(camera, at, r * (0.55 + 0.35 * u), 14)
+		if glow.size() >= 3:
+			_safe_fill(glow, Color(ORANGE, 0.12 * fade))
+			draw_polyline(_closed_copy(glow), Color(ORANGE, 0.62 * fade), 1.5, true)
+		return
+	var forward: Vector3 = flat / length
+	var side: Vector3 = forward.cross(Vector3.UP).normalized()
+	var segments: int = 10
+	var left := PackedVector2Array()
+	var right := PackedVector2Array()
+	var valid: bool = true
+	for i in range(segments + 1):
+		var t: float = float(i) / float(segments)
+		var taper: float = pow(maxf(sin(PI * clampf(t, 0.02, 0.98)), 0.0), 0.55)
+		var half_w: float = r * 0.90 * taper * (0.86 + 0.14 * sin(t * 9.0 + age * 12.0))
+		var center: Vector3 = base + forward * (length * t)
+		var wl: Vector3 = Land.surface(center - side * half_w) + Vector3.UP * 0.05
+		var wr: Vector3 = Land.surface(center + side * half_w) + Vector3.UP * 0.05
+		var pl: Vector2 = _project_point(camera, wl)
+		var pr: Vector2 = _project_point(camera, wr)
+		if not _valid_point(pl) or not _valid_point(pr):
+			valid = false
+			break
+		left.append(pl)
+		right.append(pr)
+	if valid and left.size() >= 2:
+		var polygon := PackedVector2Array()
+		polygon.append_array(left)
+		for i in range(right.size() - 1, -1, -1):
+			polygon.append(right[i])
+		_safe_fill(polygon, Color(ORANGE, 0.15 * fade))
+		draw_polyline(left, Color(ORANGE, 0.72 * fade), 1.6, true)
+		draw_polyline(right, Color(ORANGE, 0.72 * fade), 1.6, true)
+		var c0: Vector2 = _project_point(camera, Land.surface(base + forward * length * 0.08) + Vector3.UP * 0.065)
+		var c1: Vector2 = _project_point(camera, Land.surface(base + forward * length * 0.92) + Vector3.UP * 0.065)
+		if _valid_point(c0) and _valid_point(c1):
+			draw_line(c0, c1, Color(1.0, 0.89, 0.62, 0.55 * fade), 1.4, true)
+	for i in 12:
+		var salt: float = float(i) * 12.9898 + 4.1
+		var t: float = fposmod(salt * 0.618 + age * 0.35, 1.0)
+		var lateral: float = (sin(salt * 3.7 + age * 6.0) * 0.6 + sin(salt * 1.3) * 0.4) * r * (0.55 + 0.35 * (1.0 - t))
+		var lift: float = 0.12 + 0.38 * (1.0 - t) * (0.6 + 0.4 * sin(salt * 2.1 + age * 9.0))
+		var world: Vector3 = base + forward * (length * t) + side * lateral + Vector3.UP * lift
+		var point: Vector2 = _project_point(camera, world)
+		if not _valid_point(point):
+			continue
+		var flicker: float = 0.55 + 0.45 * sin(salt * 9.0 + age * 22.0)
+		var tint: Color = ORANGE if (i & 1) != 0 else GOLD
+		draw_circle(point, 1.5 + 1.4 * (1.0 - t), Color(tint, fade * flicker * 0.8))
+
+
+func _fx_gravity(camera: Camera3D, at: Vector3, radius: float, u: float) -> void:
+	var r: float = clampf(radius, 0.5, 10.0)
+	var fade: float = pow(clampf(1.0 - u, 0.0, 1.0), 0.8) * smoothstep(0.0, 0.12, u)
+	if fade <= 0.001:
+		return
+	var disc: PackedVector2Array = _ground_loop(camera, at, r * 0.92, 26)
+	if disc.size() >= 3:
+		_safe_fill(disc, Color(VIOLET, 0.07 * fade))
+	for k in 3:
+		var phase: float = fposmod(u * 1.15 + float(k) / 3.0, 1.0)
+		var rr: float = r * (1.0 - 0.82 * phase)
+		var loop: PackedVector2Array = _ground_loop(camera, at, rr, 22)
+		if loop.size() >= 3:
+			var ring_alpha: float = (1.0 - phase) * (0.35 + 0.45 * fade)
+			draw_polyline(_closed_copy(loop), Color(VIOLET, ring_alpha), 1.8, true)
+	var base: Vector3 = Land.surface(at)
+	for i in 8:
+		var angle: float = TAU * float(i) / 8.0 + u * 1.4
+		var r0: float = r * (0.82 - 0.25 * fposmod(u + float(i) * 0.13, 1.0))
+		var radial: Vector3 = Vector3(cos(angle), 0.0, sin(angle))
+		var radial2: Vector3 = Vector3(cos(angle + 0.08), 0.0, sin(angle + 0.08))
+		var p0: Vector2 = _project_point(camera, Land.surface(base + radial * r0) + Vector3.UP * 0.055)
+		var p1: Vector2 = _project_point(camera, Land.surface(base + radial2 * r0 * 0.62) + Vector3.UP * 0.055)
+		if _valid_point(p0) and _valid_point(p1):
+			draw_line(p0, p1, Color(VIOLET, 0.48 * fade), 1.6, true)
+	var center: Vector2 = _project_point(camera, base + Vector3.UP * 0.06)
+	if _valid_point(center):
+		draw_circle(center, 3.0 + 2.0 * sin(u * PI), Color(0.84, 0.77, 1.0, 0.55 * fade))
+
+
+func _fx_bleed(camera: Camera3D, at: Vector3, radius: float, u: float) -> void:
+	var r: float = clampf(radius, 0.25, 1.8)
+	var fade: float = pow(clampf(1.0 - u, 0.0, 1.0), 1.1)
+	if fade <= 0.001:
+		return
+	var rr: float = r * (0.55 + 0.45 * (1.0 - pow(1.0 - u, 2.0)))
+	var loop: PackedVector2Array = _ground_loop(camera, at, rr, 12)
+	if loop.size() >= 3:
+		draw_polyline(_closed_copy(loop), Color(CRIMSON, 0.78 * fade), 1.7, true)
+	var base: Vector3 = Land.surface(at)
+	var center: Vector2 = _project_point(camera, base + Vector3.UP * 0.06)
+	if not _valid_point(center):
+		return
+	var spread: float = 6.0 + 14.0 * u
+	for i in 3:
+		var angle: float = TAU * float(i) / 3.0 + at.x * 0.7 + at.z * 0.3 + u * 0.6
+		var drop: Vector2 = center + Vector2(cos(angle), sin(angle) * 0.55 + 0.35) * spread * (0.7 + 0.3 * float(i))
+		var drop_alpha: float = 0.82 * fade
+		draw_circle(drop, 2.3 + 0.5 * (1.0 - u), Color(CRIMSON, drop_alpha))
+		draw_circle(drop + Vector2(-0.7, -0.8), 0.7, Color(1.0, 0.82, 0.84, drop_alpha * 0.85))
+
+
+func _fx_echo(camera: Camera3D, at: Vector3, dir: Vector3, radius: float, u: float) -> void:
+	var r: float = clampf(radius * 1.8, 0.8, 6.0)
+	var fade: float = pow(clampf(1.0 - u, 0.0, 1.0), 1.0) * smoothstep(0.0, 0.08, u)
+	if fade <= 0.001:
+		return
+	var expand: float = 0.55 + 0.6 * (1.0 - pow(1.0 - u, 2.0))
+	var loop1: PackedVector2Array = _ground_loop(camera, at, r * expand, 24)
+	if loop1.size() >= 3:
+		draw_polyline(_closed_copy(loop1), Color(AQUA, 0.85 * fade), 2.0, true)
+	if u > 0.1:
+		var r2: float = maxf(0.18, r * (expand - 0.22))
+		var loop2: PackedVector2Array = _ground_loop(camera, at, r2, 20)
+		if loop2.size() >= 3:
+			var alpha2: float = 0.60 * fade * clampf((u - 0.1) / 0.15, 0.0, 1.0)
+			draw_polyline(_closed_copy(loop2), Color(0.84, 1.0, 0.98, alpha2), 1.5, true)
+	var flat: Vector3 = _flat_dir(dir)
+	var side: Vector3 = flat.cross(Vector3.UP).normalized()
+	var base: Vector3 = Land.surface(at)
+	var half_len: float = r * 0.55
+	var p0: Vector2 = _project_point(camera, Land.surface(base - side * half_len * 0.85) + Vector3.UP * 0.065)
+	var p1: Vector2 = _project_point(camera, Land.surface(base + side * half_len * 0.85) + Vector3.UP * 0.065)
+	if _valid_point(p0) and _valid_point(p1):
+		draw_line(p0, p1, Color(0.92, 1.0, 0.99, 0.75 * fade), 2.2, true)
+	var center: Vector2 = _project_point(camera, base + Vector3.UP * 0.06)
+	if _valid_point(center):
+		_diamond(center, 4.0 + 3.0 * sin(u * PI), Color(0.75, 0.99, 0.95, 0.8 * fade), true)
+
+
+func _fx_delayed(camera: Camera3D, at: Vector3, dir: Vector3, radius: float, u: float) -> void:
+	var r: float = clampf(radius, 0.5, 9.0)
+	var flat: Vector3 = _flat_dir(dir)
+	var side: Vector3 = flat.cross(Vector3.UP).normalized()
+	var half_angle: float = PI * 0.25
+	var fade: float = pow(clampf(1.0 - u, 0.0, 1.0), 0.9) * smoothstep(0.0, 0.10, u)
+	if fade <= 0.001:
+		return
+	var base: Vector3 = Land.surface(at)
+	var apex: Vector2 = _project_point(camera, base + Vector3.UP * 0.045)
+	if not _valid_point(apex):
+		return
+	var segments: int = 14
+	var outer_arc := PackedVector2Array()
+	var inner_arc := PackedVector2Array()
+	var valid: bool = true
+	for i in range(segments + 1):
+		var t: float = float(i) / float(segments)
+		var angle: float = lerpf(-half_angle, half_angle, t)
+		var radial: Vector3 = flat * cos(angle) + side * sin(angle)
+		var wo: Vector3 = Land.surface(base + radial * r) + Vector3.UP * 0.05
+		var wi: Vector3 = Land.surface(base + radial * (r * 0.58)) + Vector3.UP * 0.05
+		var po: Vector2 = _project_point(camera, wo)
+		var pi: Vector2 = _project_point(camera, wi)
+		if not _valid_point(po) or not _valid_point(pi):
+			valid = false
+			break
+		outer_arc.append(po)
+		inner_arc.append(pi)
+	if not valid or outer_arc.size() < 3:
+		return
+	var pulse: float = 0.72 + 0.28 * sin(u * PI)
+	var polygon := PackedVector2Array()
+	polygon.append(apex)
+	polygon.append_array(outer_arc)
+	_safe_fill(polygon, Color(ORANGE, 0.11 * fade * pulse))
+	var inner_polygon := PackedVector2Array()
+	inner_polygon.append(apex)
+	inner_polygon.append_array(inner_arc)
+	_safe_fill(inner_polygon, Color(GOLD, 0.09 * fade * pulse))
+	var edge: Color = Color(ORANGE, 0.86 * fade)
+	draw_polyline(outer_arc, edge, 2.0, true)
+	draw_line(apex, outer_arc[0], edge, 1.8, true)
+	draw_line(apex, outer_arc[outer_arc.size() - 1], edge, 1.8, true)
+	var tip: Vector2 = _project_point(camera, Land.surface(base + flat * r) + Vector3.UP * 0.06)
+	if _valid_point(tip):
+		draw_line(apex, tip, Color(1.0, 0.88, 0.66, 0.55 * fade), 1.3, true)
+
+
+func _fx_execute(camera: Camera3D, at: Vector3, dir: Vector3, radius: float, u: float) -> void:
+	var r: float = clampf(radius * 1.7, 0.9, 6.0)
+	var fade: float = pow(clampf(1.0 - u, 0.0, 1.0), 1.15) * smoothstep(0.0, 0.07, u)
+	if fade <= 0.001:
+		return
+	var flat: Vector3 = _flat_dir(dir)
+	var side: Vector3 = flat.cross(Vector3.UP).normalized()
+	var base: Vector3 = Land.surface(at)
+	var ring_radius: float = r * (0.45 + 0.55 * (1.0 - pow(1.0 - u, 2.0)))
+	var loop: PackedVector2Array = _ground_loop(camera, at, ring_radius, 20)
+	if loop.size() >= 3:
+		draw_polyline(_closed_copy(loop), Color(GOLD, 0.55 * fade), 1.5, true)
+	for k in 2:
+		var direction: Vector3 = (flat * (1.0 if k == 0 else -1.0) + side * (0.55 if k == 0 else -0.55)).normalized()
+		var p0: Vector2 = _project_point(camera, Land.surface(base - direction * r * 0.86) + Vector3.UP * 0.06)
+		var p1: Vector2 = _project_point(camera, Land.surface(base + direction * r * 0.86) + Vector3.UP * 0.06)
+		if _valid_point(p0) and _valid_point(p1):
+			draw_line(p0, p1, Color(0.23, 0.09, 0.03, 0.55 * fade), 4.5, true)
+			draw_line(p0, p1, Color(1.0, 0.90, 0.66, 0.90 * fade), 2.0, true)
+	var center: Vector2 = _project_point(camera, base + Vector3.UP * 0.07)
+	if _valid_point(center):
+		_diamond(center, 5.0 + 4.0 * (1.0 - u), Color(1.0, 0.95, 0.78, 0.85 * fade), true)
+		_diamond(center, 9.0 + 5.0 * (1.0 - u), Color(GOLD, 0.65 * fade), false)
+
+
+func _fx_shadow(camera: Camera3D, at: Vector3, dir: Vector3, radius: float, u: float) -> void:
+	var r: float = clampf(radius, 0.6, 8.0)
+	var flat: Vector3 = _flat_dir(dir)
+	var side: Vector3 = flat.cross(Vector3.UP).normalized()
+	var fade: float = pow(clampf(1.0 - u, 0.0, 1.0), 0.95) * smoothstep(0.0, 0.08, u)
+	if fade <= 0.001:
+		return
+	var base: Vector3 = Land.surface(at)
+	var half: float = 1.18
+	var segments: int = 22
+	var outer := PackedVector2Array()
+	var inner := PackedVector2Array()
+	var valid: bool = true
+	for i in range(segments + 1):
+		var t: float = float(i) / float(segments)
+		var angle: float = lerpf(-half, half, t)
+		var taper: float = pow(maxf(sin(PI * t), 0.0), 0.6)
+		var ro: float = r
+		var ri: float = r - r * (0.03 + 0.21 * taper)
+		var radial: Vector3 = flat * cos(angle) + side * sin(angle)
+		var wo: Vector3 = Land.surface(base + radial * ro) + Vector3.UP * 0.055
+		var wi: Vector3 = Land.surface(base + radial * ri) + Vector3.UP * 0.05
+		var po: Vector2 = _project_point(camera, wo)
+		var pi: Vector2 = _project_point(camera, wi)
+		if not _valid_point(po) or not _valid_point(pi):
+			valid = false
+			break
+		outer.append(po)
+		inner.append(pi)
+	if not valid or outer.size() < 3:
+		return
+	var polygon := PackedVector2Array()
+	polygon.append_array(outer)
+	for i in range(inner.size() - 1, -1, -1):
+		polygon.append(inner[i])
+	_safe_fill(polygon, Color(VIOLET, 0.16 * fade))
+	draw_polyline(outer, Color(0.88, 0.80, 1.0, 0.88 * fade), 2.3, true)
+	draw_polyline(inner, Color(VIOLET, 0.60 * fade), 1.2, true)
+	var secondary: PackedVector2Array = _ground_loop(camera, at, r * 0.72, 18, -half * 0.85, half * 0.85)
+	if secondary.size() >= 3:
+		draw_polyline(secondary, Color(0.62, 0.48, 1.0, 0.50 * fade), 1.3, true)
+
+
 func _draw_streak(mid: float) -> void:
 	var alpha := streak.fade
 	var tier := streak.tier
@@ -319,6 +1117,8 @@ func _draw_streak(mid: float) -> void:
 	var streak_y := 123.0 if (g.run_enabled or g.endless) else 62.0
 	if _showcase() != null:
 		streak_y = 150.0
+	if _is_dojo():
+		streak_y = 132.0
 	draw_set_transform(Vector2(mid, streak_y))
 	# Faceted backplate and a timer that drains towards the centre.
 	var plate := PackedVector2Array([Vector2(-extent-15, -20), Vector2(extent+15,-20),

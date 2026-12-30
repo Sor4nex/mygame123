@@ -21,6 +21,7 @@ var _overrides: Array[Transform3D] = []
 
 class TrailPoint:
 	var tip: Vector3
+	var outer: Vector3
 	var inward: Vector3
 	var time: float
 	var phase: float
@@ -53,6 +54,7 @@ var _trail_grip := Vector3.ZERO
 var _recovery := 0.0
 var combo := 0
 var reach_scale := 1.0
+var dojo_radius: float = 0.0
 const Ranger := preload("res://scripts/ranger.gd")
 const Fighter := preload("res://scripts/fighter.gd")
 var fighter: Fighter
@@ -486,6 +488,7 @@ func _record_trail(phase: float, tip: Vector3, grip: Vector3, charged: bool, spi
 	# A repeated network phase moves the head with the visible blade without adding another segment.
 	if not _trail_points.is_empty() and _trail_points[-1].stroke == _stroke:
 		_trail_points[-1].tip = tip_world
+		_trail_points[-1].outer = _trail_outer(tip_world, spinning)
 		_trail_points[-1].inward = (grip_world - tip_world).normalized()
 	_trail_phase = phase
 	_trail_transform = global_transform
@@ -503,9 +506,20 @@ func _trail_tip(phase: float, spinning: bool) -> Vector3:
 	return _radial(angle, T.REACH, 1.04 if spinning else _blade_height(phase), spinning)
 
 
+func _trail_outer(tip: Vector3, spinning: bool) -> Vector3:
+	if spinning or dojo_radius <= 0.0:
+		return tip
+	var offset := Vector3(tip.x - global_position.x, 0.0, tip.z - global_position.z)
+	var distance := offset.length()
+	if distance <= 0.0001 or dojo_radius <= distance:
+		return tip
+	return Vector3(global_position.x, tip.y, global_position.z) + offset * (dojo_radius / distance)
+
+
 func _append_trail_point(tip: Vector3, grip: Vector3, time: float, phase: float, charged: bool, spinning: bool) -> void:
 	var point := TrailPoint.new()
 	point.tip = tip
+	point.outer = _trail_outer(tip, spinning)
 	point.inward = (grip - tip).normalized()
 	point.time = time
 	point.phase = phase
@@ -544,7 +558,8 @@ func _trail_vertex(point: TrailPoint, across: float) -> void:
 	var width := lerpf(1.32, 1.58, point.accent) * taper
 	_trail_mesh.surface_set_uv(Vector2(across, point.phase))
 	_trail_mesh.surface_set_color(Color(point.accent, point.charged, 0.0, pow(life, 1.45)))
-	_trail_mesh.surface_add_vertex(point.tip + point.inward * width * across)
+	var vertex: Vector3 = point.outer.lerp(point.tip + point.inward * width, across)
+	_trail_mesh.surface_add_vertex(vertex)
 
 
 func _blade_height(phase: float) -> float:
