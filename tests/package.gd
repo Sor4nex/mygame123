@@ -3,7 +3,10 @@ extends SceneTree
 # The local Windows build uses the same official Godot binary as the project.
 # Include project.godot and sources directly so a template download is unnecessary.
 func _initialize() -> void:
-	var path := ProjectSettings.globalize_path("res://build/")
+	var pack_dir := "res://build/"
+	if "--showcase-pack" in OS.get_cmdline_user_args():
+		pack_dir = "res://build/Showcase/"
+	var path := ProjectSettings.globalize_path(pack_dir)
 	DirAccess.make_dir_recursive_absolute(path)
 	var pack := PCKPacker.new()
 	var result := pack.pck_start(path + "RIFT.pck")

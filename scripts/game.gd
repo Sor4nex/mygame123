@@ -4,9 +4,13 @@ const Land := preload("res://scripts/terrain.gd")
 
 const T := preload("res://scripts/tuning.gd")
 const Combat := preload("res://scripts/combat.gd")
+const AttackProfile := preload("res://scripts/attack_profile.gd")
+const Showcase := preload("res://scripts/showcase.gd")
 const WaveRun := preload("res://scripts/wave_run.gd")
 const Progress := preload("res://scripts/run_progress.gd")
 var run_enabled := true
+var showcase = null
+var builds = null
 var endless := false
 var run := WaveRun.new()
 var progress := Progress.new()
@@ -75,6 +79,10 @@ func _ready() -> void:
 	_test = "--bench" in args or preview or "--smoke" in args
 	endless = endless or "--endless" in args
 	run_enabled = run_enabled and not _test and not ("--sandbox" in args) and not endless
+	if "--showcase" in args and not dedicated and not ("--sandbox" in args) and not endless and not _test:
+		showcase = Showcase.new()
+		builds = preload("res://scripts/showcase_builds.gd").new()
+		run_enabled = true
 	if "--500" in args:
 		count_index = 1
 	audio.muted = _test or dedicated
@@ -117,7 +125,14 @@ func reset() -> void:
 	run = WaveRun.new()
 	progress = Progress.new()
 	_reset_actor()
-	if run_enabled:
+	if showcase != null:
+		empowered = false
+		showcase.configure(self)
+		combat.elite_resistance = int(showcase.stage) == 2
+		if builds != null:
+			builds.configure(self, showcase.stage)
+		_show_hero(0, false)
+	elif run_enabled:
 		empowered = false
 		run.spawn(horde)
 	elif endless:
@@ -142,6 +157,8 @@ func _apply_perks() -> void:
 	combat.wave_explodes = endless
 
 func choose_perk(index: int, offer: int) -> void:
+	if showcase != null:
+		return
 	if run_enabled and run.phase == WaveRun.BREAK and progress.choose(index, offer):
 		_apply_perks()
 
@@ -154,6 +171,8 @@ func _choose_local(index: int) -> void:
 		choose_perk(index, progress.offer_id)
 
 func advance_run(dt: float, other = null) -> bool:
+	if showcase != null:
+		return false
 	if endless:
 		var alive: int = int(hp > 0) + int(other != null and other.hp > 0)
 		if started and alive > 0:
@@ -193,6 +212,16 @@ func advance_run(dt: float, other = null) -> bool:
 func in_fight() -> bool:
 	return not run_enabled or run.phase == WaveRun.FIGHT
 
+# Showcase stages gate moves; legacy, endless, sandbox and five-wave modes keep every move available.
+func can_dash() -> bool:
+	return showcase == null or showcase.stage >= 1
+
+func can_spin() -> bool:
+	return showcase == null or showcase.stage >= 1
+
+func can_slam() -> bool:
+	return showcase == null or showcase.stage >= 2
+
 func _reset_actor() -> void:
 	rig.orbit(false)
 	rig.shake = 0.0
@@ -230,6 +259,7 @@ func _reset_actor() -> void:
 		fx.absorbed.connect(_absorbed)
 	combat = Combat.new()
 	combat.crowd = horde
+	combat.profile = AttackProfile.make_starter() if showcase != null else AttackProfile.make_legacy()
 	combat.swung.connect(_swung)
 	combat.killed.connect(_killed)
 	combat.defeated.connect(_reward)
@@ -239,12 +269,14 @@ func _reset_actor() -> void:
 	combat.exploded.connect(_exploded)
 	combat.launched.connect(_wave)
 	combat.radial.connect(_radial)
+	if showcase != null:
+		combat.blade_cut.connect(_blade_cut)
 	if not is_guest_actor:
 		rig.follow(ground, 0)
 	_show_hero(0, false)
 
 func _reward(heavy: bool) -> void:
-	if run_enabled:
+	if run_enabled and showcase == null:
 		progress.reward(heavy)
 
 func _finisher_wave(at: Vector3, dir: Vector3, inner: float, outer: float) -> void:
@@ -259,9 +291,20 @@ func _swung(power: bool) -> void:
 	var pitch: float = 0.82 if power else [1.0, 1.13, 0.86][combat.combo]
 	audio.play("wind", pitch)
 	if fx:
-		fx.slash(Land.surface(ground) + Vector3.UP * height, combat.facing,
-			T.SWING_RADIUS * combat.reach_scale, power or combat.combo == 2)
+		var at := Land.surface(ground) + Vector3.UP * height
+		if showcase != null:
+			fx.slash(at, combat.facing, combat.blade_radius(), power or combat.combo == 2, true)
+		else:
+			fx.slash(at, combat.facing, combat.blade_radius(), power or combat.combo == 2)
 	_net_effect(10, ground, aim, pitch)
+
+func _blade_cut(attack: int, first_slot: int) -> void:
+	if showcase == null:
+		return
+	if builds != null:
+		builds.on_cut(self, attack, first_slot)
+	if fx != null and combat.combo == 2 and first_slot >= 0 and first_slot < horde.positions.size():
+		fx.glint(Land.surface(horde.positions[first_slot]) + Vector3.UP * 1.1)
 
 func _absorbed(target: Node3D) -> void:
 	target.absorb()
@@ -302,7 +345,10 @@ func _wounded(at: Vector3, dir: Vector3, id: int) -> void:
 		fx.wound(at, dir, reverse)
 	_net_effect(2, at, dir, float(reverse))
 	if crack_cd <= 0.0:
-		audio.play("armor")
+		if showcase != null:
+			audio.play("armor" if combat.last_wound_heavy else "flesh", 1.0 if combat.last_wound_heavy else 1.18)
+		else:
+			audio.play("armor")
 		crack_cd = 0.06
 
 func _killed(at: Vector3, dir: Vector3, power: bool, id: int, heavy: bool) -> void:
@@ -344,7 +390,9 @@ func _net_effect(kind: int, at: Vector3, dir := Vector3.ZERO, value := 0.0) -> v
 func _input(event: InputEvent) -> void:
 	if _test or is_guest_actor or not online_menu:
 		return
-	if event is InputEventKey and event.pressed and not event.echo and (event.physical_keycode == KEY_F3 or (online_menu.opened and event.physical_keycode == KEY_ESCAPE)):
+	if event is InputEventKey and event.pressed and not event.echo and (
+			(event.physical_keycode == KEY_F3 and showcase == null)
+			or (online_menu.opened and event.physical_keycode == KEY_ESCAPE)):
 		online_menu.toggle()
 		return
 	if online_menu and online_menu.opened:
@@ -359,7 +407,15 @@ func _input(event: InputEvent) -> void:
 				elif net.mode == "client" and (hp <= 0 or run.phase >= WaveRun.VICTORY):
 					net.local_actions(6, aim, Vector3.ZERO)
 			KEY_1, KEY_2, KEY_3:
-				_choose_local(event.physical_keycode - KEY_1)
+				if showcase != null:
+					showcase.stage = event.physical_keycode - KEY_1
+					reset()
+				else:
+					_choose_local(event.physical_keycode - KEY_1)
+			KEY_Q:
+				if showcase != null and builds != null and int(showcase.stage) >= 1:
+					builds.path = (int(builds.path) + 1) % 4
+					reset()
 			KEY_F1:
 				if run_enabled or endless:
 					return
@@ -377,7 +433,7 @@ func _input(event: InputEvent) -> void:
 					else:
 						reset()
 			KEY_F4:
-				if net.mode == "client" or net.mode == "connecting":
+				if showcase != null or net.mode == "client" or net.mode == "connecting":
 					return
 				endless = not endless
 				run_enabled = not endless
@@ -444,6 +500,12 @@ func _movement() -> Vector3:
 func attack(radial: bool) -> void:
 	if suspended or hp <= 0 or not in_fight():
 		return
+	if jumping:
+		if not can_slam():
+			return
+	elif radial:
+		if not can_spin():
+			return
 	started = true
 	if jumping:
 		if not diving and combat.swing < 0:
@@ -485,6 +547,8 @@ func _dash_travel(t: float) -> float:
 func evade(move: Vector3) -> void:
 	if suspended or hp <= 0 or not in_fight() or dash_cd > 0 or dash > 0 or diving:
 		return
+	if not can_dash():
+		return
 	started = true
 	dash = T.DASH_TIME
 	dash_age = 0.0
@@ -492,6 +556,8 @@ func evade(move: Vector3) -> void:
 	dash_dir = aim if move.is_zero_approx() else move
 	_move_velocity = Vector3.ZERO
 	_dash_carry = Vector3.ZERO
+	if builds != null:
+		builds.on_dash(self)
 	var end := ground
 	for i in 10:
 		end = Land.slide(end, end + dash_dir * _dash_travel(T.DASH_TIME) / 10.0, height).limit_length(T.ARENA - 0.75)
@@ -539,7 +605,12 @@ func _physics_process(dt: float) -> void:
 func simulate(dt: float, move: Vector3) -> void:
 	var vulnerable := _step_actor(dt, move)
 	fx.step(dt)
-	_apply_damage(horde.step(dt, ground, vulnerable))
+	var hurt: int = horde.step(dt, ground, vulnerable)
+	if showcase != null:
+		showcase.step(self, dt, vulnerable)
+	if builds != null:
+		builds.step(self, dt)
+	_apply_damage(hurt)
 
 func _step_actor(dt: float, move: Vector3) -> bool:
 	crack_cd -= dt
@@ -630,5 +701,8 @@ func _show_hero(dt: float, moving: bool, move := Vector3.ZERO) -> void:
 	hero.rotation.y = atan2(-facing.x, -facing.z)
 	hero.style = combat.style
 	hero.combo = combat.combo
-	hero.reach_scale = combat.reach_scale
+	if showcase != null and combat.has_method("blade_radius"):
+		hero.reach_scale = float(combat.blade_radius()) / T.SWING_RADIUS
+	else:
+		hero.reach_scale = combat.reach_scale
 	hero.pose(dt, moving, jumping, 1.0 if impact > 0 else combat.swing, combat.charged if combat.swing >= 0 else empowered, diving or impact > 0, combat.swing if combat.spinning else -1.0, dash > 0, move.rotated(Vector3.UP, -hero.rotation.y))

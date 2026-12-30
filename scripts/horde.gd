@@ -17,11 +17,26 @@ const MOVE_RESPONSE := 0.14
 const TURN_RESPONSE := 0.14
 const MAX_CELL_SCAN := 18
 const ENEMY_BYTES := 9
+# Enemy variants. Elites are armored-slot bruisers; runners are grunt-slot sprinters.
+const VARIANT_GRUNT := 0
+const VARIANT_ARMORED := 1
+const VARIANT_RUNNER := 2
+const VARIANT_ELITE := 3
+const RUNNER_HP := 60
+const ELITE_HP := 600
+# Elite ground slam: a locked, telegraphed impact the hero can walk or dash out of.
+const SLAM_WINDUP := 1.05
+const SLAM_RECOVERY := 0.55
+const SLAM_RADIUS := 2.7
+const SLAM_RANGE := 2.6
+const SLAM_COOLDOWN := 3.4
+const SLAM_DAMAGE := 42
 
 var positions := PackedVector3Array()
 var alive := PackedByteArray()
 var health := PackedInt32Array()
 var heavy := PackedByteArray()
+var variant := PackedByteArray()
 var living := 0
 var second_damage := 0
 var respawn_time := RESPAWN_TIME
@@ -40,6 +55,10 @@ var _respawn := PackedFloat32Array()
 var _recoil := PackedVector3Array()
 var _push := PackedFloat32Array()
 var _stun := PackedFloat32Array()
+var _slam_timer := PackedFloat32Array()
+var _slam_lock := PackedVector3Array()
+var _slam_cd := PackedFloat32Array()
+var _slam_hit := PackedByteArray()
 var _cell_heads := PackedInt32Array()
 var _cell_links := PackedInt32Array()
 var _grid_side := 0
@@ -97,9 +116,11 @@ func _living_reset(count: int) -> void:
 	alive.fill(1)
 	health.resize(count)
 	heavy.resize(count)
+	variant.resize(count)
 	for i in count:
 		heavy[i] = int(i % _armor_interval == _armor_interval - 1)
-		health[i] = T.HEAVY_HP if heavy[i] else T.GRUNT_HP
+		variant[i] = VARIANT_ARMORED if heavy[i] != 0 else VARIANT_GRUNT
+		health[i] = variant_max_health(variant[i])
 	living = count
 	_respawn.resize(count)
 	_respawn.fill(0.0)
@@ -108,6 +129,14 @@ func _living_reset(count: int) -> void:
 	_push.resize(count)
 	_stun.resize(count)
 	_stun.fill(0.0)
+	_slam_timer.resize(count)
+	_slam_timer.fill(0.0)
+	_slam_lock.resize(count)
+	_slam_lock.fill(Vector3.ZERO)
+	_slam_cd.resize(count)
+	_slam_cd.fill(0.0)
+	_slam_hit.resize(count)
+	_slam_hit.fill(0)
 	_cell_links.resize(count)
 	_contact_wait = 0.0
 	_second_contact_wait = 0.0
@@ -121,6 +150,7 @@ func step(delta: float, first: Vector3, vulnerable: bool, second := Vector3.INF,
 	_contact_wait = maxf(0.0, _contact_wait - delta)
 	_second_contact_wait = maxf(0.0, _second_contact_wait - delta)
 	second_damage = 0
+	_slam_hit.fill(0)
 	second_active = second_active and second.is_finite()
 	first.y = 0.0
 	second.y = 0.0
@@ -148,18 +178,28 @@ func step(delta: float, first: Vector3, vulnerable: bool, second := Vector3.INF,
 		var staggered := _stun[i] > 0.000001
 		# A hero directly below a ledge must leave room for the enemy to step off it.
 		var same_level := absf(Land.elevation(position_i) - hero_floor) < CONTACT_HEIGHT
+		var slamming := false
+		if variant[i] == VARIANT_ELITE:
+			slamming = _elite_slam(i, delta, hero, distance, same_level)
+		var immobile := staggered or slamming
 		var movement: Vector3
-		if staggered:
+		if staggered and not slamming:
 			var start := _stun[i] / HIT_STUN
 			_stun[i] = maxf(0.0, _stun[i] - delta)
 			var finish := _stun[i] / HIT_STUN
 			movement = _recoil[i] * _push[i] * (start * start - finish * finish)
+		elif slamming:
+			_stun[i] = maxf(0.0, _stun[i] - delta)
+			_velocities[i] = _velocities[i].lerp(Vector3.ZERO, move_weight)
+			movement = Vector3.ZERO
 		else:
 			var approach := clampf((distance - HERO_CLEARANCE) / 0.48, 0.0, 1.0) if waypoint == hero and same_level else 1.0
 			var steering := (chase * approach + _separation(i, position_i) * 1.45).limit_length(1.0)
 			var pace := 0.87 + float(i % 11) * 0.026
-			if heavy[i] != 0:
-				pace *= 0.86
+			match variant[i]:
+				VARIANT_ARMORED: pace *= 0.86
+				VARIANT_RUNNER: pace *= 1.45
+				VARIANT_ELITE: pace *= 0.70
 			var intended := steering * (_speed * pace)
 			var previous := _velocities[i]
 			_velocities[i] = previous.lerp(intended, move_weight)
@@ -185,9 +225,9 @@ func step(delta: float, first: Vector3, vulnerable: bool, second := Vector3.INF,
 			_velocities[i] -= normal * minf(0.0, _velocities[i].dot(normal))
 		next = Land.slide(position_i, next)
 		_next_positions[i] = next
-		if not staggered and distance > 0.15:
+		if not immobile and distance > 0.15:
 			_headings[i] = lerp_angle(_headings[i], atan2(chase.x, chase.z), turn_weight)
-		if not staggered:
+		if not immobile:
 			if first_active and vulnerable and _contact_wait <= 0.0 and _touches(next, first):
 				damage = 7
 				_contact_wait = CONTACT_COOLDOWN
@@ -200,6 +240,29 @@ func step(delta: float, first: Vector3, vulnerable: bool, second := Vector3.INF,
 			positions[i] = _next_positions[i]
 	refresh()
 	return damage
+
+
+# Advance one elite's ground-slam state. Returns true while the elite is
+# immobile (winding up or recovering) so it neither moves nor deals contact
+# damage during the cast.
+func _elite_slam(i: int, delta: float, hero: Vector3, distance: float, same_level: bool) -> bool:
+	_slam_cd[i] = maxf(0.0, _slam_cd[i] - delta)
+	var t := _slam_timer[i]
+	if t > 0.0:
+		var before := t
+		_slam_timer[i] = t + delta
+		if before <= SLAM_WINDUP and _slam_timer[i] > SLAM_WINDUP:
+			_slam_hit[i] = 1
+		if _slam_timer[i] >= SLAM_WINDUP + SLAM_RECOVERY:
+			_slam_timer[i] = 0.0
+			_slam_lock[i] = Vector3.ZERO
+		return true
+	if same_level and distance <= SLAM_RANGE and _slam_cd[i] <= 0.0:
+		_slam_timer[i] = delta
+		_slam_lock[i] = Vector3(hero.x, 0.0, hero.z)
+		_slam_cd[i] = SLAM_COOLDOWN
+		return true
+	return false
 
 
 func _touches(p: Vector3, hero: Vector3) -> bool:
@@ -215,7 +278,7 @@ func hit(i: int, direction: Vector3, damage: int, push: float) -> bool:
 	_recoil[i] = _hit_direction(i, direction)
 	_velocities[i] = Vector3.ZERO
 	_headings[i] = atan2(-_recoil[i].x, -_recoil[i].z)
-	_push[i] = maxf(0.0, push)
+	_push[i] = maxf(0.0, push) * _push_scale(i)
 	_stun[i] = HIT_STUN
 	return false
 
@@ -228,6 +291,9 @@ func kill(i: int, direction: Vector3) -> void:
 	living -= 1
 	_respawn[i] = respawn_time * (1.0 - respawn_jitter * _rng.randf())
 	_stun[i] = 0.0
+	_slam_timer[i] = 0.0
+	_slam_cd[i] = 0.0
+	_slam_lock[i] = Vector3.ZERO
 	_recoil[i] = _hit_direction(i, direction)
 	_headings[i] = atan2(-_recoil[i].x, -_recoil[i].z)
 
@@ -243,10 +309,79 @@ func set_pose(i: int, pos: Vector3) -> void:
 		_velocities[i] = Vector3.ZERO
 
 
+# Position an enemy and face it toward the arena centre (used for staged demos).
+func place(i: int, pos: Vector3) -> void:
+	if i < 0 or i >= positions.size():
+		return
+	set_pose(i, pos)
+	_headings[i] = atan2(-pos.x, -pos.z)
+	_client_headings[i] = _headings[i]
+	_client_targets[i] = positions[i]
+
+
+func variant_max_health(v: int) -> int:
+	match v:
+		VARIANT_RUNNER: return RUNNER_HP
+		VARIANT_ELITE: return ELITE_HP
+		VARIANT_ARMORED: return T.HEAVY_HP
+		_: return T.GRUNT_HP
+
+
+# Correct maximum HP for a slot, including elites and runners.
+func max_health_at(i: int) -> int:
+	if i < 0 or i >= variant.size():
+		return T.GRUNT_HP
+	return variant_max_health(variant[i])
+
+
+# Representative on-screen scale for a slot; used by HP bars later.
+func visual_scale_at(i: int) -> float:
+	if i < 0 or i >= variant.size():
+		return 1.0
+	match variant[i]:
+		VARIANT_RUNNER: return 0.72
+		VARIANT_ELITE: return 1.9
+		VARIANT_ARMORED: return 1.25
+		_: return 1.0
+
+
+func is_elite(i: int) -> bool:
+	return i >= 0 and i < variant.size() and variant[i] == VARIANT_ELITE
+
+
+func slam_time(i: int) -> float:
+	return _slam_timer[i] if i >= 0 and i < _slam_timer.size() else 0.0
+
+
+func slam_position(i: int) -> Vector3:
+	return _slam_lock[i] if i >= 0 and i < _slam_lock.size() else Vector3.ZERO
+
+
+func slam_hit_at(i: int) -> bool:
+	return i >= 0 and i < _slam_hit.size() and _slam_hit[i] != 0
+
+
+# Reassign a slot's variant, keeping heavy/health and slam state consistent.
+func set_variant(i: int, v: int) -> void:
+	if i < 0 or i >= variant.size():
+		return
+	variant[i] = v
+	heavy[i] = int(v == VARIANT_ARMORED or v == VARIANT_ELITE)
+	health[i] = variant_max_health(v)
+	_slam_timer[i] = 0.0
+	_slam_cd[i] = 0.0
+	_slam_lock[i] = Vector3.ZERO
+	_slam_hit[i] = 0
+
+
+func _push_scale(i: int) -> float:
+	return 0.35 if variant[i] == VARIANT_ELITE else 1.0
+
+
 func refresh() -> void:
 	if _view != null:
 		_view.render(positions, alive, health, _headings, _respawn, _recoil, _stun,
-			_elapsed, maxf(respawn_time, DEATH_ANIMATION), DEATH_ANIMATION, HIT_STUN)
+			_elapsed, maxf(respawn_time, DEATH_ANIMATION), DEATH_ANIMATION, HIT_STUN, variant)
 
 
 func clear_arena() -> void:
@@ -351,7 +486,10 @@ func _tick_respawns(delta: float) -> void:
 		positions[i] = Vector3(sin(angle), 0.0, -cos(angle)) * radius
 		_velocities[i] = Vector3.ZERO
 		_headings[i] = atan2(-positions[i].x, -positions[i].z)
-		health[i] = T.HEAVY_HP if heavy[i] else T.GRUNT_HP
+		health[i] = max_health_at(i)
+		_slam_timer[i] = 0.0
+		_slam_cd[i] = 0.0
+		_slam_lock[i] = Vector3.ZERO
 		alive[i] = 1
 		living += 1
 

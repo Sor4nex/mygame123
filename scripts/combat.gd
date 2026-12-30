@@ -4,7 +4,10 @@ const Land := preload("res://scripts/terrain.gd")
 
 # Simulation has no dependency on the camera, audio, particles or input.
 const MELEE_HEIGHT := 1.12
+const BONUS_MASK := 1 << 3
+const ELITE_EXPLOSIVE_MULT := 0.14
 const T := preload("res://scripts/tuning.gd")
+const AttackProfile := preload("res://scripts/attack_profile.gd")
 signal wounded(at: Vector3, direction: Vector3, attack: int)
 signal killed(at: Vector3, direction: Vector3, charged: bool, attack: int, heavy: bool)
 signal exploded(at: Vector3, radius: float, generation: int)
@@ -13,13 +16,18 @@ signal radial(at: Vector3, radius: float, slam: bool)
 signal swung(charged: bool)
 signal defeated(heavy: bool)
 signal finisher_wave(at: Vector3, direction: Vector3, inner: float, outer: float)
+signal blade_cut(attack: int, first_slot: int)
 
 var crowd
+# Per-actor attack profile. Legacy by default so the bare combat tests and
+# every non-campaign mode keep the shipped baseline until a game actor resets.
+var profile: AttackProfile.Profile = AttackProfile.make_legacy()
 var reach_scale := 1.0
 var damage_scale := 1.0
 var finisher_rank := 0
 # Endless mode: the third swing launches an explosive wave even without the perk.
 var wave_explodes := false
+var elite_resistance := false
 var total := 0
 var last := 0
 var best := 0
@@ -31,6 +39,7 @@ var spinning := false
 var swing := -1.0
 var facing := Vector3.FORWARD
 var charged := false
+var last_wound_heavy := false
 var _origin := Vector3.ZERO
 var _waves: Array[Dictionary] = []
 var _blasts: Array[Dictionary] = []
@@ -57,6 +66,14 @@ func switch_style() -> void:
 		_expires = -1.0
 		combo = 0
 
+# Effective blade geometry for the instant cone, the finisher wave and the
+# slash FX. reach_scale and perk multipliers are folded in exactly once.
+func blade_radius() -> float:
+	return profile.radius * reach_scale
+
+func blade_arc() -> float:
+	return profile.arc
+
 func strike(at: Vector3, direction: Vector3, power: bool) -> bool:
 	if cooldown > 0.0 or swing >= 0.0:
 		return false
@@ -71,17 +88,16 @@ func strike(at: Vector3, direction: Vector3, power: bool) -> bool:
 	# The swing lands immediately in a wide cone toward the clicked direction.
 	_previous = crowd.positions.duplicate()
 	swung.emit(power)
-	_cone(at, facing, serial, 0 if power else -1,
-		T.POWER_DAMAGE if power else T.SWORD_DAMAGE,
-		T.POWER_PUSH if power else T.SWORD_PUSH,
-		T.SWING_RADIUS * reach_scale)
+	var damage: int = profile.power_damage if power else profile.damage[combo]
+	var push: float = profile.power_push if power else profile.push[combo]
+	_cone(at, facing, serial, 0 if power else -1, damage, push, blade_radius())
 	var finisher := combo == 2 and (finisher_rank > 0 or wave_explodes)
 	if power or finisher:
 		var inner := T.REACH * reach_scale
 		var outer := T.WAVE_RADIUS
 		if not power:
 			# The wave leaves from the cone edge and carries further out.
-			inner = T.SWING_RADIUS * reach_scale / T.STRETCH
+			inner = blade_radius() / T.STRETCH
 			var rank := maxi(finisher_rank, 1)
 			outer = inner * (1.55 + 0.16 * (rank - 1))
 		_waves.append({"pos": at, "dir": facing, "t": _time, "id": serial,
@@ -114,6 +130,18 @@ func circle(at: Vector3, slam: bool, look := Vector3.FORWARD) -> bool:
 		T.SLAM_PUSH if slam else T.RING_PUSH, slam)
 	return true
 
+func bonus_hit(slot: int, direction: Vector3, base_damage: int, push: float, source: int) -> void:
+	if crowd == null or slot < 0 or slot >= crowd.positions.size() or crowd.alive[slot] == 0:
+		return
+	var hits = null
+	if source < 0:
+		hits = {}
+	else:
+		if not _hits.has(source):
+			_hits[source] = {}
+		hits = _hits[source]
+	_hit(slot, direction, source, -1, base_damage, push, hits, true)
+
 func step(dt: float, attacker: Vector3 = _origin) -> void:
 	_time += dt
 	cooldown = maxf(0.0, cooldown - dt)
@@ -144,7 +172,9 @@ func step(dt: float, attacker: Vector3 = _origin) -> void:
 # Instant melee area: a ~100 degree cone toward the clicked direction. Enemies
 # are hit once per attack regardless of their height; walls still block the path.
 func _cone(at: Vector3, dir: Vector3, id: int, gen: int, damage: int, push: float, radius: float) -> void:
-	var edge := cos(deg_to_rad(T.SWING_ARC * 0.5))
+	var edge := cos(deg_to_rad(blade_arc() * 0.5))
+	var first_slot := -1
+	var center_dot := -2.0
 	for i in crowd.positions.size():
 		if crowd.alive[i] == 0:
 			continue
@@ -154,11 +184,19 @@ func _cone(at: Vector3, dir: Vector3, id: int, gen: int, damage: int, push: floa
 		var body := 0.38 if crowd.heavy[i] != 0 else 0.33
 		if dist > radius + body:
 			continue
-		if dist > 0.0001 and dir.dot(offset / dist) < edge - 0.0001:
-			continue
+		var alignment := 1.0
+		if dist > 0.0001:
+			alignment = dir.dot(offset / dist)
+			if alignment < edge - 0.0001:
+				continue
 		if not _clear_path(at, crowd.positions[i]):
 			continue
+		if first_slot < 0 or alignment > center_dot:
+			first_slot = i
+			center_dot = alignment
 		_hit(i, offset, id, gen, damage, push)
+	if first_slot >= 0:
+		blade_cut.emit(id, first_slot)
 
 func _wave(at: Vector3, dir: Vector3, inner: float, outer: float, id: int, power: bool, explode := false) -> void:
 	var edge := cos(deg_to_rad(T.ANGLE * 0.5))
@@ -197,24 +235,34 @@ func _area(at: Vector3, radius: float, id: int, gen: int, damage: int, push: flo
 			continue
 		_hit(i, crowd.positions[i] - at, id, gen, damage, push)
 
-func _hit(i: int, offset: Vector3, id: int, gen: int, damage: int, push: float) -> void:
-	var mask := 1 << maxi(gen, 0)
-	var hits: Dictionary = _hits[id]
+func _hit(i: int, offset: Vector3, id: int, gen: int, damage: int, push: float,
+		hits_override = null, bonus := false) -> void:
+	var mask := BONUS_MASK if bonus else (1 << maxi(gen, 0))
+	var hits: Dictionary
+	if hits_override != null:
+		hits = hits_override
+	else:
+		hits = _hits[id]
 	var previous := int(hits.get(i, 0))
 	if previous & mask:
 		return
 	hits[i] = previous | mask
 	var at: Vector3 = crowd.positions[i]
 	var dir := offset.normalized()
-	if not crowd.hit(i, dir, roundi(damage * damage_scale), push):
+	var dealt := damage
+	if elite_resistance and gen >= 0 and crowd.is_elite(i):
+		dealt = roundi(float(damage) * ELITE_EXPLOSIVE_MULT)
+	if not crowd.hit(i, dir, roundi(dealt * damage_scale), push):
+		last_wound_heavy = crowd.heavy[i] != 0
 		wounded.emit(at, dir, id)
 		return
 	total += 1
-	_scores[id] = int(_scores.get(id, 0)) + 1
-	best = maxi(best, _scores[id])
-	if serial == id:
-		last = _scores[id]
+	if id >= 0:
+		_scores[id] = int(_scores.get(id, 0)) + 1
+		best = maxi(best, _scores[id])
+		if serial == id:
+			last = _scores[id]
 	defeated.emit(crowd.heavy[i] != 0)
-	killed.emit(at, dir, gen >= 0, id, crowd.heavy[i] != 0)
-	if gen >= 0 and gen < T.GENERATIONS:
+	killed.emit(at, dir, gen >= 0 and not bonus, id, crowd.heavy[i] != 0)
+	if not bonus and gen >= 0 and gen < T.GENERATIONS:
 		_blasts.append({"pos": at, "id": id, "gen": gen + 1, "due": _time + T.BLAST_DELAY})

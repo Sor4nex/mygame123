@@ -19,6 +19,7 @@ func setup() -> void:
 	_make_accent("dash", 0.21, -10)
 	_make_accent("vortex", 0.36, -9)
 	_make_accent("soul", 0.32, -14, 3)
+	_make_accent("flesh", 0.16, -8, 4)
 
 func _make(key: String, duration: float, base: float, body: float, hiss: float, cutoff: float, db: float) -> void:
 	var buffer := PackedByteArray()
@@ -91,6 +92,15 @@ func _make_accent(key: String, duration: float, db: float, polyphony: int = 1) -
 				var sparkle := smoothstep(0.07, 0.10, seconds) * exp(-maxf(0.0, seconds - 0.10) * 16.0)
 				var chime := sin(TAU * 1187.0 * seconds) * 0.14 + sin(TAU * 2138.0 * seconds) * 0.058
 				value = (sin(phase) * 0.60 + sin(phase * 2.0) * 0.20 + air * 0.28) * draw + chime * sparkle
+			"flesh":
+				# Dry meaty smack: a short falling thud, damp low noise and a tiny soft dab.
+				# No metallic partials or bright snap, so it reads clearly beside armor and crack.
+				phase += TAU * (78.0 + 134.0 * exp(-seconds * 52.0)) / RATE
+				var thump := sin(phase) * 0.58 * exp(-seconds * 31.0)
+				var meat := low_noise * 1.35 * exp(-seconds * 36.0) * (1.0 - exp(-seconds * 300.0))
+				var tear := (high_noise - low_noise) * 0.46 * exp(-seconds * 88.0) * (1.0 - exp(-seconds * 220.0))
+				var dab := air * 0.24 * exp(-seconds * 135.0)
+				value = (thump + meat + tear + dab) * 0.80
 		var envelope := smoothstep(0.0, 0.0014, seconds) * (1.0 - smoothstep(0.79, 1.0, progress))
 		var soft_peak := value / (1.0 + 0.36 * absf(value))
 		buffer.encode_s16(i * 2, int(soft_peak * envelope * 29000.0))

@@ -6,6 +6,13 @@ const T = preload("res://scripts/tuning.gd")
 const BUFFER_STRIDE := 16
 const HIDDEN_Y := -8.0
 const DEATH_VISIBLE_TIME := 0.48
+# Keep in sync with horde.gd: variant ids and the non-tuning health pools.
+const VARIANT_GRUNT := 0
+const VARIANT_ARMORED := 1
+const VARIANT_RUNNER := 2
+const VARIANT_ELITE := 3
+const RUNNER_HP := 60
+const ELITE_HP := 600
 
 var _armored := MultiMeshInstance3D.new()
 var _grunt_buffer := PackedFloat32Array()
@@ -49,15 +56,16 @@ func render(
 	elapsed: float,
 	respawn_time: float,
 	death_animation: float,
-	hit_stun: float
+	hit_stun: float,
+	variant: PackedByteArray
 ) -> void:
 	if multimesh.instance_count > 0:
 		_grunt_buffer = _render_batch(_grunt_buffer, false, positions, alive, health, headings,
-			respawn, recoil, stun, elapsed, respawn_time, death_animation, hit_stun)
+			respawn, recoil, stun, elapsed, respawn_time, death_animation, hit_stun, variant)
 		multimesh.buffer = _grunt_buffer
 	if _armored.multimesh.instance_count > 0:
 		_heavy_buffer = _render_batch(_heavy_buffer, true, positions, alive, health, headings,
-			respawn, recoil, stun, elapsed, respawn_time, death_animation, hit_stun)
+			respawn, recoil, stun, elapsed, respawn_time, death_animation, hit_stun, variant)
 		_armored.multimesh.buffer = _heavy_buffer
 
 
@@ -65,7 +73,7 @@ func _render_batch(
 	buffer: PackedFloat32Array, armored: bool, positions: PackedVector3Array, alive: PackedByteArray,
 	health: PackedInt32Array, headings: PackedFloat32Array, respawn: PackedFloat32Array,
 	recoil: PackedVector3Array, stun: PackedFloat32Array, elapsed: float, respawn_time: float,
-	death_animation: float, hit_stun: float
+	death_animation: float, hit_stun: float, variant: PackedByteArray
 ) -> PackedFloat32Array:
 	var count := floori(buffer.size() / float(BUFFER_STRIDE))
 	var gait := 6.8 if armored else 8.7
@@ -75,7 +83,14 @@ func _render_batch(
 		var offset := slot * BUFFER_STRIDE
 		var point := Land.surface(positions[i])
 		var phase := fposmod(elapsed * gait + float(i) * 1.77, TAU)
-		var scale_factor := 0.88 + float(i % 13) * 0.019
+		var v := VARIANT_GRUNT
+		if i < variant.size():
+			v = variant[i]
+		var base_scale := 0.88 + float(i % 13) * 0.019
+		var scale_factor := base_scale
+		match v:
+			VARIANT_RUNNER: scale_factor = base_scale * 0.72
+			VARIANT_ELITE: scale_factor = base_scale * 1.55
 		var tilt := 0.0
 		var impact_state := 0.0
 		if alive[i] == 0:
@@ -116,8 +131,16 @@ func _render_batch(
 		buffer[offset + 11] = point.z
 		buffer[offset + 12] = impact_state
 		buffer[offset + 13] = phase
-		buffer[offset + 14] = float(i % 13) / 12.0
-		buffer[offset + 15] = 1.0 - float(health[i]) / T.HEAVY_HP if armored else 0.0
+		# Pack the variant in the integer part of the variation channel; the shader
+		# splits it back into `variant_id` and the 0..1 per-enemy pattern.
+		buffer[offset + 14] = float(v) + float(i % 13) / 13.0
+		var max_hp := 1
+		match v:
+			VARIANT_RUNNER: max_hp = RUNNER_HP
+			VARIANT_ELITE: max_hp = ELITE_HP
+			VARIANT_ARMORED: max_hp = T.HEAVY_HP
+			_: max_hp = T.GRUNT_HP
+		buffer[offset + 15] = 1.0 - float(health[i]) / float(max_hp) if armored else 0.0
 	return buffer
 
 
@@ -297,6 +320,7 @@ render_mode diffuse_burley, specular_schlick_ggx;
 
 varying float impact_state;
 varying float variation;
+varying float variant_id;
 varying float armor_damage;
 varying vec3 model_position;
 
@@ -309,6 +333,8 @@ vec2 turn(vec2 p, float radians) {
 void vertex() {
 	impact_state = INSTANCE_CUSTOM.x;
 	variation = INSTANCE_CUSTOM.z;
+	variant_id = floor(variation);
+	variation = fract(variation);
 	armor_damage = INSTANCE_CUSTOM.w;
 	model_position = VERTEX;
 	float phase = INSTANCE_CUSTOM.y;
@@ -386,6 +412,10 @@ void fragment() {
 	skin *= 1.0 - max(fracture * 0.83, scuff * 0.8);
 	skin += vec3(0.36, 0.066, 0.016) * fracture * armor_damage;
 	vec3 base = skin;
+	float runner = step(1.5, variant_id) * (1.0 - step(2.5, variant_id));
+	float elite = step(2.5, variant_id);
+	base = mix(base, base * vec3(1.34, 0.50, 0.15), runner * 0.85);
+	base = mix(base, base * vec3(1.24, 0.62, 0.36), elite * 0.58);
 	vec3 glow = skin * 0.025 + vec3(0.15, 0.22, 0.12) * eye;
 	if (impact_state < 0.0) {
 		float death = clamp(-1.0 - impact_state, 0.0, 1.0);

@@ -5,15 +5,30 @@ const Land := preload("res://scripts/terrain.gd")
 const T := preload("res://scripts/tuning.gd")
 const WaveRun := preload("res://scripts/wave_run.gd")
 const Progress := preload("res://scripts/run_progress.gd")
+const EnemyHealthBars := preload("res://scripts/enemy_health_bars.gd")
 const INK := Color("0c1420ed")
 const IVORY := Color("fff3dc")
 const GOLD := Color("f6c67c")
 const AQUA := Color("6cf7df")
 const DUST := Color("b7c8d6")
 const LINE := Color("6c858c")
+const SHOWCASE_TABS := ["1  НАЧАЛО", "2  СЕРЕДИНА", "3  ФИНАЛ"]
+const SHOWCASE_BUILDS := ["Усиленный клинок", "Дуэлянт", "Натиск", "Гроза"]
+const SHOWCASE_BENEFITS := [
+	"+20% к дальности взмаха",
+	"усиленный критический удар по одной цели",
+	"рывок наносит урон врагам",
+	"цепная молния перескакивает между врагами",
+]
+const SHOWCASE_MIX := [
+	"Начало — обычные враги. Держите дистанцию и пробуйте серию из трёх взмахов.",
+	"Середина — рядовые, бронированные, громилы и быстрые оранжевые бегуны. Красный круг — удар громилы, выйдите из зоны.",
+	"Финал — плотная толпа, бронированные, громилы и быстрые оранжевые бегуны. Красный круг — удар громилы, не стойте в нём.",
+]
 var g
 const Streak := preload("res://scripts/streak.gd")
 var streak: Streak
+var health_bars := EnemyHealthBars.new()
 var font := SystemFont.new()
 var heavy := SystemFont.new()
 
@@ -21,6 +36,7 @@ func setup(game) -> void:
 	g = game
 	streak = Streak.new()
 	add_child(streak)
+	health_bars.reset()
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	font.font_names = PackedStringArray(["Segoe UI", "Arial"])
@@ -30,6 +46,7 @@ func setup(game) -> void:
 func _process(delta: float) -> void:
 	if g and g.combat:
 		streak.step(delta, g)
+		health_bars.step(delta, g)
 	queue_redraw()
 
 func _label(at: Vector2, value: String, px: int, color: Color, bold := false, centered := false) -> void:
@@ -44,6 +61,16 @@ func _panel(x: float, y: float, w: float, h: float, accent: Color) -> void:
 	draw_colored_polygon(path, INK)
 	draw_polyline(path, Color(accent, 0.48), 1.2, true)
 	draw_line(Vector2(x+10,y), Vector2(x+55,y), accent, 2)
+
+func _showcase():
+	if g != null and "showcase" in g:
+		return g.showcase
+	return null
+
+func _showcase_path() -> int:
+	if "builds" in g and g.builds != null and "path" in g.builds:
+		return clampi(int(g.builds.path), 0, SHOWCASE_BUILDS.size() - 1)
+	return 0
 
 func _diamond(p: Vector2, r: float, color: Color, fill: bool) -> void:
 	var points := PackedVector2Array([p+Vector2.UP*r, p+Vector2.RIGHT*r, p+Vector2.DOWN*r, p+Vector2.LEFT*r, p+Vector2.UP*r])
@@ -80,6 +107,25 @@ func _badge(center: Vector2, idx: int, key: String, title: String, remaining: fl
 	_label(center + Vector2(43,-2), key, 15, tint, true)
 	_label(center + Vector2(43,19), title, 17, IVORY)
 
+func _can_dash() -> bool:
+	return bool(g.can_dash()) if g.has_method("can_dash") else true
+
+func _can_slam() -> bool:
+	return bool(g.can_slam()) if g.has_method("can_slam") else true
+
+func _can_spin() -> bool:
+	return bool(g.can_spin()) if g.has_method("can_spin") else true
+
+func _blade_radius() -> float:
+	if g.combat.has_method("blade_radius"):
+		return float(g.combat.blade_radius())
+	return T.SWING_RADIUS * g.combat.reach_scale
+
+func _badge_width(key: String, title: String) -> float:
+	var right := 43.0 + maxf(heavy.get_string_size(key, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x,
+		font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, 17).x)
+	return 34.0 + right
+
 func _reticle() -> void:
 	var origin: Vector3 = Land.surface(g.ground)
 	var dir: Vector3 = g.combat.facing if g.combat.swing >= 0 else g.aim
@@ -92,6 +138,8 @@ func _reticle() -> void:
 		path.append(rig.unproject_position(origin + Vector3(cos(a),0,sin(a)) * 0.70))
 	draw_polyline(path, Color(color, 0.56), 1.6, true)
 	if g.jumping:
+		if not _can_slam():
+			return
 		# Project the actual landing radius onto the ground while in the air.
 		for i in 48:
 			var a := i * TAU / 48
@@ -100,8 +148,8 @@ func _reticle() -> void:
 			var end: Vector3 = origin + Vector3(cos(b),0,sin(b)) * T.SLAM_RADIUS * g.combat.reach_scale
 			draw_line(rig.unproject_position(Land.surface(start)), rig.unproject_position(Land.surface(end)), Color(GOLD,0.72), 2.0, true)
 		return
-	var reach: float = g.combat.reach_scale
-	var radius: float = T.SWING_RADIUS * reach
+	var radius: float = _blade_radius()
+	var reach: float = radius / maxf(0.001, T.SWING_RADIUS)
 	var tip := rig.unproject_position(origin + dir * radius)
 	var left := rig.unproject_position(origin + dir * radius * 0.81 - side * 0.27 * reach)
 	var right := rig.unproject_position(origin + dir * radius * 0.81 + side * 0.27 * reach)
@@ -117,10 +165,20 @@ func _draw() -> void:
 	var mid := size.x * 0.5
 	var y := size.y
 	var accent := GOLD if g.empowered else AQUA
+	var showcase = _showcase()
+	var stage: int = clampi(int(showcase.stage), 0, SHOWCASE_TABS.size() - 1) if showcase != null else 0
+	var build_path := _showcase_path()
 	if g.pain > 0:
 		draw_rect(Rect2(Vector2.ZERO, size), Color(1.0,0.12,0.08,g.pain*0.36))
 	if g.hp > 0:
 		_reticle()
+	if showcase != null:
+		if showcase.has_method("draw_hazards"):
+			showcase.draw_hazards(g, self)
+		if "builds" in g and g.builds != null and g.builds.has_method("draw"):
+			g.builds.draw(g, self)
+	if g.run_enabled:
+		health_bars.draw(self)
 	var teammate: Dictionary = g.net.teammate() if g.net else {}
 	if not teammate.is_empty() and teammate.hp > 0:
 		var point: Vector3 = teammate.position + Vector3.UP * 2.45
@@ -141,7 +199,9 @@ func _draw() -> void:
 	draw_rect(Rect2(112,67,224*g.hp/float(T.HP),3), Color("ff9380"))
 	for i in range(1,10):
 		draw_line(Vector2(112+i*22.4,67), Vector2(112+i*22.4,80), INK, 2)
-	if g.run_enabled:
+	if showcase != null:
+		_label(Vector2(113,99), "Показ   ·   этап %d / 3" % (stage + 1), 14, DUST)
+	elif g.run_enabled:
 		_label(Vector2(113,99), "Ур. %d    ·    Опыт %d / %d" % [g.progress.level + 1, g.progress.xp, g.progress.next_cost()], 14, DUST)
 	elif g.endless:
 		_label(Vector2(113,99), "3-й удар — взрывная волна", 14, DUST)
@@ -149,14 +209,17 @@ func _draw() -> void:
 		_label(Vector2(113,99), "F1   " + ("Усиление включено" if g.empowered else "Включить усиление"), 14, DUST)
 	var rx := size.x - 372
 	_panel(rx,26,344,82,GOLD)
+	var kills: int = g.progress.kills if g.run_enabled else g.combat.total
+	if showcase != null:
+		kills = g.combat.total
 	for i in 3:
 		var x := rx + 58 + i*114
 		if i > 0:
 			draw_line(Vector2(x-57,44),Vector2(x-57,91),Color(LINE,0.5))
 		_label(Vector2(x,55), ["ВРАГИ","ЗА УДАР","УБИТО"][i], 14, DUST, true, true)
-		_label(Vector2(x,90), str([g.horde.living,g.combat.last,(g.progress.kills if g.run_enabled else g.combat.total)][i]), 28, GOLD if i == 1 else IVORY, true, true)
+		_label(Vector2(x,90), str([g.horde.living,g.combat.last,kills][i]), 28, GOLD if i == 1 else IVORY, true, true)
 	_label(Vector2(size.x-117,132), "RIFT " + str(ProjectSettings.get_setting("application/config/version")) if g.preview else "%d FPS" % Engine.get_frames_per_second(), 16, DUST, true)
-	if "net" in g and g.net:
+	if showcase == null and "net" in g and g.net:
 		var net_mode: String = g.net.mode
 		var net_text: String = {"hosting": "Хост", "connecting": "Подключение…", "client": "Подключено"}.get(net_mode, "Офлайн")
 		var mode_hint := ""
@@ -166,24 +229,47 @@ func _draw() -> void:
 	if streak.visible:
 		_draw_streak(mid)
 	elif g.pop > 0 and g.combat.last == 2 and g.hp > 0 and g.in_fight():
-		_label(Vector2(mid,135-g.pop*20), "× 2", 34, GOLD, true, true)
-	if g.run_enabled and g.run.phase == WaveRun.FIGHT:
+		_label(Vector2(mid,(160 if showcase != null else 135)-g.pop*20), "× 2", 34, GOLD, true, true)
+	if showcase == null and g.run_enabled and g.run.phase == WaveRun.FIGHT:
 		_draw_wave_clock(mid)
-	elif g.endless:
+	elif showcase == null and g.endless:
 		_draw_endless_clock(mid)
+	if showcase != null:
+		_draw_showcase_selector(mid, stage, build_path)
 	var by := y - 68
 	_panel(mid-365,by-45,730,90,accent)
-	_badge(Vector2(mid-313,by),0,"ЛКМ","Обвал" if g.jumping else "Взмах",g.combat.cooldown if not g.jumping else 0.0,T.SWING_CD,accent)
-	_badge(Vector2(mid-141,by),1,"ПКМ","Вихрь",g.combat.ring_cd,T.RING_CD,AQUA)
-	_badge(Vector2(mid+34,by),2,"ПРОБЕЛ","Прыжок",g.jump_cd,T.JUMP_CD,GOLD)
-	_badge(Vector2(mid+217,by),3,"SHIFT","Рывок",g.dash_cd,T.DASH_CD,IVORY)
+	var actions: Array = []
+	if not g.jumping or _can_slam():
+		actions.append([0, "ЛКМ", "Обвал" if g.jumping else "Взмах",
+			g.combat.cooldown if not g.jumping else 0.0, T.SWING_CD, accent])
+	if _can_spin():
+		actions.append([1, "ПКМ", "Вихрь", g.combat.ring_cd, T.RING_CD, AQUA])
+	actions.append([2, "ПРОБЕЛ", "Прыжок", g.jump_cd, T.JUMP_CD, GOLD])
+	if _can_dash():
+		actions.append([3, "SHIFT", "Рывок", g.dash_cd, T.DASH_CD, IVORY])
+	var action_gap := 34.0
+	var widths: Array[float] = []
+	var total_width := action_gap * maxf(0.0, actions.size() - 1.0)
+	for action in actions:
+		var width: float = _badge_width(String(action[1]), String(action[2]))
+		widths.append(width)
+		total_width += width
+	var cursor: float = mid - total_width * 0.5
+	for i in actions.size():
+		var action: Array = actions[i]
+		var tint: Color = action[5]
+		_badge(Vector2(cursor + 34.0, by), int(action[0]), String(action[1]), String(action[2]),
+			float(action[3]), float(action[4]), tint)
+		cursor += widths[i] + action_gap
 	_label(Vector2(34,y-91),"V   " + ("Полумесяц" if g.combat.style==0 else "Ласточка"),17,AQUA,true)
 	_label(Vector2(34,y-63),"WASD   Движение",17,IVORY,true)
 	_label(Vector2(34,y-35),"СКМ   Камера    ·    Колесо   Зум",16,DUST)
 	var guest: bool = g.net and g.net.mode == "client"
 	var in_coop: bool = not teammate.is_empty() or guest
 	var right_x: float = size.x - 390.0
-	if g.run_enabled:
+	if showcase != null:
+		_label(Vector2(right_x,y-63), "R   Заново", 16, GOLD, true)
+	elif g.run_enabled:
 		_label(Vector2(right_x,y-63), "Волна %d / %d" % [g.run.wave, WaveRun.TOTAL], 16, IVORY, true)
 	elif g.endless:
 		var endless_text := "Мясорубка   ·   Раунд ведёт хост" if guest else "Мясорубка   ·   кэп %d   ·   R  Заново"
@@ -192,9 +278,18 @@ func _draw() -> void:
 		var round_text := "Орда %d   ·   Раунд ведёт хост" if guest else "F2   Орда %d    ·    R   Заново"
 		_label(Vector2(right_x,y-63),round_text % T.COUNTS[g.count_index],16,IVORY,true)
 	_label(Vector2(right_x,y-35),("Esc   Сеть    ·    M   " if g.net and g.net.mode != "offline" else "Esc   Пауза    ·    M   ") + ("Без звука" if g.audio.muted else "Звук"),16,DUST)
-	if not g.started or g.jumping:
-		_label(Vector2(mid,y-142), "ЛКМ в воздухе   ·   Удар по земле" if g.jumping else "Двигайтесь или атакуйте, чтобы начать     ·     Пробел + ЛКМ   Удар по земле", 19, IVORY, true, true)
-	if g.run_enabled and g.run.phase != WaveRun.FIGHT:
+	if g.jumping:
+		if _can_slam():
+			_label(Vector2(mid,y-142), "ЛКМ в воздухе   ·   Удар по земле", 19, IVORY, true, true)
+	elif not g.started:
+		if showcase != null:
+			_draw_showcase_tip(mid, y, stage, build_path)
+		else:
+			var start_hint := "Двигайтесь или атакуйте, чтобы начать"
+			if _can_slam():
+				start_hint += "     ·     Пробел + ЛКМ   Удар по земле"
+			_label(Vector2(mid,y-142), start_hint, 19, IVORY, true, true)
+	if showcase == null and g.run_enabled and g.run.phase != WaveRun.FIGHT:
 		_draw_run_overlay(guest)
 		return
 	if g.hp <= 0 and in_coop and int(teammate.get("hp",0)) > 0:
@@ -221,7 +316,10 @@ func _draw_streak(mid: float) -> void:
 	var digits := heavy.get_string_size(number, HORIZONTAL_ALIGNMENT_LEFT, -1, number_px).x
 	var letters := heavy.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, 18).x
 	var left := -(digits + letters + 12.0) * 0.5
-	draw_set_transform(Vector2(mid, 123 if (g.run_enabled or g.endless) else 62))
+	var streak_y := 123.0 if (g.run_enabled or g.endless) else 62.0
+	if _showcase() != null:
+		streak_y = 150.0
+	draw_set_transform(Vector2(mid, streak_y))
 	# Faceted backplate and a timer that drains towards the centre.
 	var plate := PackedVector2Array([Vector2(-extent-15, -20), Vector2(extent+15,-20),
 		Vector2(extent-6,23), Vector2(-extent+6,23)])
@@ -259,6 +357,62 @@ func _draw_endless_clock(mid: float) -> void:
 	_label(Vector2(mid + 59, 62), time, 30, GOLD, true, true)
 	var ratio := clampf(g.horde.living / float(maxi(1, g.horde.positions.size())), 0.0, 1.0)
 	draw_line(Vector2(mid - 98, 75), Vector2(mid - 98 + 196 * ratio, 75), GOLD, 2)
+
+func _draw_showcase_selector(mid: float, stage: int, build_path: int) -> void:
+	var w := 470.0
+	var x := mid - w * 0.5
+	var y := 20.0
+	var h := 84.0
+	_panel(x, y, w, h, GOLD)
+	var tab_w := 140.0
+	var gap := 10.0
+	var tab_x := x + (w - (tab_w * 3.0 + gap * 2.0)) * 0.5
+	var tab_y := y + 11.0
+	var tab_h := 31.0
+	for i in 3:
+		var tx := tab_x + i * (tab_w + gap)
+		var active := i == stage
+		var outline := PackedVector2Array([
+			Vector2(tx + 6, tab_y), Vector2(tx + tab_w, tab_y),
+			Vector2(tx + tab_w, tab_y + tab_h - 6), Vector2(tx + tab_w - 6, tab_y + tab_h),
+			Vector2(tx, tab_y + tab_h), Vector2(tx, tab_y + 6), Vector2(tx + 6, tab_y)])
+		var fill := outline.slice(0, outline.size() - 1)
+		if active:
+			draw_colored_polygon(fill, Color(GOLD, 0.18))
+			draw_polyline(outline, Color(GOLD, 0.9), 1.4, true)
+			draw_line(Vector2(tx + 9, tab_y + tab_h), Vector2(tx + tab_w - 9, tab_y + tab_h), GOLD, 2.0)
+			_diamond(Vector2(tx + 18, tab_y + tab_h * 0.5), 4.0, GOLD, true)
+		else:
+			draw_colored_polygon(fill, Color(INK, 0.55))
+			draw_polyline(outline, Color(LINE, 0.42), 1.0, true)
+		_label(Vector2(tx + tab_w * 0.5 + (6.0 if active else 0.0), tab_y + 21.0),
+			SHOWCASE_TABS[i], 15, GOLD if active else DUST, true, true)
+	draw_line(Vector2(x + 16, y + 52.0), Vector2(x + w - 16, y + 52.0), Color(LINE, 0.35), 1.0)
+	if stage == 0:
+		_label(Vector2(mid, y + 76.0), "ЛКМ ×3 — третий удар сильнее", 15, IVORY, false, true)
+	else:
+		var build_name: String = SHOWCASE_BUILDS[build_path]
+		var hint := "  ·  Q сменить билд"
+		var name_w := heavy.get_string_size(build_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x
+		var hint_w := font.get_string_size(hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x
+		var start := mid - (name_w + hint_w) * 0.5
+		_label(Vector2(start, y + 76.0), build_name, 15, GOLD, true)
+		_label(Vector2(start + name_w, y + 76.0), hint, 15, DUST)
+
+func _draw_showcase_tip(mid: float, y: float, stage: int, build_path: int) -> void:
+	var mix: String = SHOWCASE_MIX[stage]
+	var tip := "Двигайтесь или кликайте — третий взмах серии сильнее."
+	if stage > 0:
+		tip = "Билд «%s»: %s." % [SHOWCASE_BUILDS[build_path], SHOWCASE_BENEFITS[build_path]]
+	var width := maxf(font.get_string_size(mix, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x,
+		heavy.get_string_size(tip, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x) + 52.0
+	width = maxf(width, 360.0)
+	var h := 62.0
+	var x := mid - width * 0.5
+	var py := y - 132.0 - h
+	_panel(x, py, width, h, AQUA)
+	_label(Vector2(mid, py + 25.0), mix, 16, IVORY, false, true)
+	_label(Vector2(mid, py + 49.0), tip, 16, GOLD, true, true)
 
 func _perk_rect(index: int) -> Rect2:
 	return Rect2(size * 0.5 + Vector2(-437 + index * 294, -39), Vector2(286, 151))
