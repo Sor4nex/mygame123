@@ -2,12 +2,14 @@ extends SceneTree
 
 const Game := preload("res://main.tscn")
 const T := preload("res://scripts/tuning.gd")
+const Rules := preload("res://scripts/dojo_rules.gd")
 const Horde := preload("res://scripts/horde.gd")
 
 const STEP: float = 1.0 / 60.0
 const FAR: Vector3 = Vector3(0.0, 0.0, 22.0)
 const FWD: Vector3 = Vector3.FORWARD
 const RIGHT: Vector3 = Vector3.RIGHT
+const LEFT: Vector3 = Vector3.LEFT
 const STAGE_COUNTS: Array[int] = [7, 36, 180]
 const STAGE_ELITES: Array[int] = [1, 2, 5]
 const STAGE_REACH: Array[float] = [2.45, 2.95, 3.6]
@@ -49,13 +51,17 @@ func run() -> void:
 	if not _validate_environment():
 		_finish()
 		return
+	_test_rules_contract()
 	_test_ui_offers_and_freeze()
 	_test_lab_methods_only_mutate_data()
 	_test_stages_and_actions()
 	_test_spec_blade_wave()
 	_test_spec_duelist()
 	_test_spec_rush()
+	_test_slam_unlock_and_cd()
 	_test_spec_shadow()
+	_test_shadow_progression()
+	_test_shadow_echo()
 	_test_skill_split()
 	_test_skill_wide()
 	_test_skill_bleed()
@@ -64,6 +70,7 @@ func run() -> void:
 	_test_skill_gravity()
 	_test_skill_echo()
 	_test_skill_delayed()
+	_test_shadow_delayed_exit()
 	_test_reset_clears_battle()
 	_finish()
 
@@ -96,9 +103,10 @@ func _validate_environment() -> bool:
 	if battle_script != null:
 		check(String(battle_script.get_instance_base_type()) == "RefCounted",
 			"battle extends RefCounted")
-	check(battle_obj.has_method("reset") and battle_obj.has_method("step") and battle_obj.has_method("on_dash"),
-		"battle exposes reset, step and on_dash")
-	check(int(lab.spec) == -1 and int(lab.level) == 2 and int(lab.ranks.size()) == 8
+	check(battle_obj.has_method("reset") and battle_obj.has_method("step") and battle_obj.has_method("on_dash")
+		and battle_obj.has_method("can_slam") and battle_obj.has_method("slam_radius"),
+		"battle exposes reset, step, on_dash, can_slam and slam_radius")
+	check(int(lab.spec) == -1 and int(lab.level) == 2 and int(lab.ranks.size()) == Rules.SKILL_COUNT
 		and bool(lab.invincible) and String(lab.menu) == "spec",
 		"lab starts with contract defaults")
 	var ranks: PackedInt32Array = lab.ranks
@@ -111,7 +119,8 @@ func _validate_environment() -> bool:
 	check(int(lab.offers.size()) == 3 and _unique_three(_offer_array()), "dojo opens with three real spec offers")
 	check(int(game.showcase.stage) == 0, "dojo starts on arena 0")
 	check(int(battle_obj.focus) == -1 and int(battle_obj.stacks) == 0 and not bool(battle_obj.impulse)
-		and is_zero_approx(float(battle_obj.shadow_time)) and float(battle_obj.shadow_swing) < 0.0
+		and is_zero_approx(float(battle_obj.slam_cd)) and _shadows_size_ok()
+		and _battle_shadows_clean() and _shadow_fields_valid() and not _old_shadow_fields_present()
 		and _effect_count() == 0, "battle starts clean")
 	var combat: Variant = game.combat
 	check(combat != null and combat.dojo == lab, "combat.dojo points at lab")
@@ -218,7 +227,7 @@ func _setup(spec: int, stage: int, level: int, ranks: Dictionary, invincible: bo
 	lab.spec = spec
 	lab.clear_skills()
 	lab.level = level
-	var values: PackedInt32Array = PackedInt32Array([0, 0, 0, 0, 0, 0, 0, 0])
+	var values: PackedInt32Array = PackedInt32Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
 	for key in ranks.keys():
 		var id: int = int(key)
 		if id >= 0 and id < values.size():
@@ -412,6 +421,253 @@ func _flat_distance(a: Vector3, b: Vector3) -> float:
 
 
 # ---------------------------------------------------------------------------
+# Dojo rules, shadow clones and pinning helpers.
+
+func _test_rules_contract() -> void:
+	check(absf(Rules.DASH_TIME - 0.25) < 0.0001, "rules dash time is 0.25s")
+	for spec in 4:
+		var expected_dash: float = 1.0 if (spec == Rules.SPEC_RUSH or spec == Rules.SPEC_DUELIST) else 3.0
+		var expected_slam: float = 3.0 if spec == Rules.SPEC_RUSH else 6.0
+		check(absf(Rules.dash_cd(spec) - expected_dash) < 0.001,
+			"spec %d dash cooldown is %.1fs" % [spec, expected_dash])
+		check(absf(Rules.slam_cd(spec) - expected_slam) < 0.001,
+			"spec %d slam cooldown is %.1fs" % [spec, expected_slam])
+		var unlocked_zero: bool = Rules.slam_unlocked(spec, 0)
+		var unlocked_gravity: bool = Rules.slam_unlocked(spec, 2)
+		check(unlocked_zero == (spec == Rules.SPEC_RUSH),
+			"spec %d slam unlock without gravity matches rush-only" % spec)
+		check(unlocked_gravity, "spec %d slam unlocks with gravity" % spec)
+		check(absf(Rules.slam_radius(spec, false) - (2.5 if spec == Rules.SPEC_RUSH else 2.0)) < 0.001,
+			"spec %d base slam radius" % spec)
+		check(absf(Rules.slam_radius(spec, true) - (3.0 if spec == Rules.SPEC_RUSH else 2.0)) < 0.001,
+			"spec %d impulse slam radius" % spec)
+		var rule_levels: Array[int] = [2, 4, 7, 10]
+		for level in rule_levels:
+			var plain_mult: float = Rules.slam_mult(spec, level, false)
+			var impulse_mult: float = Rules.slam_mult(spec, level, true)
+			if spec == Rules.SPEC_RUSH:
+				var expected_mult: float = 1.0
+				if level >= 10:
+					expected_mult = 1.50
+				elif level >= 7:
+					expected_mult = 1.30
+				elif level >= 4:
+					expected_mult = 1.15
+				check(absf(plain_mult - expected_mult) < 0.001,
+					"rush slam level %d mult %.2f" % [level, expected_mult])
+				check(absf(impulse_mult - expected_mult * 1.5) < 0.001,
+					"rush impulse slam level %d mult %.3f" % [level, expected_mult * 1.5])
+			else:
+				check(absf(plain_mult - 1.0) < 0.001 and absf(impulse_mult - 1.0) < 0.001,
+					"spec %d slam mult stays 1.0 at level %d" % [spec, level])
+	check(absf(Rules.slam_mult(Rules.SPEC_RUSH, 3, false) - 1.0) < 0.001
+		and absf(Rules.slam_mult(Rules.SPEC_RUSH, 6, false) - 1.15) < 0.001
+		and absf(Rules.slam_mult(Rules.SPEC_RUSH, 9, false) - 1.30) < 0.001,
+		"rush slam mult holds between level breakpoints")
+	var levels: Array[int] = [2, 4, 7, 10]
+	var caps: Array[int] = [1, 2, 3, 4]
+	var lives: Array[float] = [5.0, 7.0, 10.0, 12.0]
+	var radii: Array[float] = [2.5, 3.0, 3.5, 4.0]
+	var pcts: Array[float] = [0.25, 0.35, 0.45, 0.55]
+	var intervals: Array[float] = [1.0, 0.9, 0.8, 0.7]
+	var spins: Array[int] = [0, 0, 3, 2]
+	for i in levels.size():
+		var level: int = levels[i]
+		check(int(Rules.shadow_cap(level)) == caps[i], "shadow cap level %d" % level)
+		check(absf(Rules.shadow_life(level) - lives[i]) < 0.001, "shadow life level %d" % level)
+		check(absf(Rules.shadow_radius(level) - radii[i]) < 0.001, "shadow radius level %d" % level)
+		check(absf(Rules.shadow_pct(level) - pcts[i]) < 0.001, "shadow pct level %d" % level)
+		check(absf(Rules.shadow_interval(level) - intervals[i]) < 0.001, "shadow interval level %d" % level)
+		check(int(Rules.shadow_spin_every(level)) == spins[i], "shadow spin cadence level %d" % level)
+	check(int(Rules.shadow_spin_every(6)) == 0 and absf(Rules.shadow_life(9) - 10.0) < 0.001,
+		"shadow thresholds hold below level 10")
+
+
+func _shadow_array() -> Array:
+	var raw: Variant = lab.battle.shadows
+	return raw as Array
+
+
+func _shadows_size_ok() -> bool:
+	return _shadow_array().size() == 4
+
+
+func _s_get(sh: Variant, key: String) -> Variant:
+	if sh is Dictionary:
+		return (sh as Dictionary).get(key)
+	if sh is Object:
+		return (sh as Object).get(key)
+	return null
+
+
+func _s_remaining(sh: Variant) -> float:
+	return float(_s_get(sh, "remaining"))
+
+
+func _s_pos(sh: Variant) -> Vector3:
+	return _s_get(sh, "pos") as Vector3
+
+
+func _s_dir(sh: Variant) -> Vector3:
+	return _s_get(sh, "dir") as Vector3
+
+
+func _s_attacks(sh: Variant) -> int:
+	return int(_s_get(sh, "attacks"))
+
+
+func _s_swing(sh: Variant) -> float:
+	return float(_s_get(sh, "swing"))
+
+
+func _s_combo(sh: Variant) -> int:
+	return int(_s_get(sh, "combo"))
+
+
+func _s_spinning(sh: Variant) -> bool:
+	return bool(_s_get(sh, "spinning"))
+
+
+func _shadow_fields_ok(sh: Variant) -> bool:
+	var keys: Array[String] = ["remaining", "pos", "dir", "attacks", "swing", "combo", "spinning"]
+	if sh is Dictionary:
+		var data: Dictionary = sh as Dictionary
+		for key in keys:
+			if not data.has(key):
+				return false
+		return true
+	if not (sh is Object):
+		return false
+	var found: Dictionary = {}
+	var props: Variant = (sh as Object).get_property_list()
+	for entry_value in props:
+		var entry: Dictionary = entry_value as Dictionary
+		found[String(entry.get("name", ""))] = true
+	for key in keys:
+		if not found.has(key):
+			return false
+	return true
+
+
+func _shadow_fields_valid() -> bool:
+	var arr: Array = _shadow_array()
+	if arr.size() != 4:
+		return false
+	for value in arr:
+		if not _shadow_fields_ok(value):
+			return false
+	return true
+
+
+func _battle_shadows_clean() -> bool:
+	var arr: Array = _shadow_array()
+	if arr.size() != 4:
+		return false
+	for value in arr:
+		if _s_remaining(value) > 0.0001:
+			return false
+	return true
+
+
+func _active_shadow_slots() -> Array[int]:
+	var result: Array[int] = []
+	var arr: Array = _shadow_array()
+	for i in arr.size():
+		if _s_remaining(arr[i]) > 0.0:
+			result.append(i)
+	return result
+
+
+func _active_shadow_count() -> int:
+	return _active_shadow_slots().size()
+
+
+func _shadow_index_at(point: Vector3) -> int:
+	var arr: Array = _shadow_array()
+	for i in arr.size():
+		if _s_remaining(arr[i]) > 0.0 and _flat_distance(_s_pos(arr[i]), point) < 0.25:
+			return i
+	return -1
+
+
+func _old_shadow_fields_present() -> bool:
+	var raw_props: Variant = lab.battle.get_property_list()
+	for entry_value in raw_props:
+		var entry: Dictionary = entry_value as Dictionary
+		var prop: String = String(entry.get("name", ""))
+		if prop.begins_with("shadow_"):
+			return true
+	return false
+
+
+func _distinct_grunt_slots(needed: int) -> Array[int]:
+	var result: Array[int] = []
+	var horde: Variant = game.horde
+	var variants: PackedByteArray = horde.variant
+	for i in variants.size():
+		if result.size() >= needed:
+			break
+		if int(variants[i]) == Horde.VARIANT_GRUNT:
+			result.append(i)
+	if result.size() < needed:
+		for i in variants.size():
+			if result.size() >= needed:
+				break
+			if not (i in result):
+				result.append(i)
+	return result
+
+
+func _pin_frames(slots: Array[int], poses: Array[Vector3], frames: int) -> void:
+	for _frame in frames:
+		for i in slots.size():
+			_pose(slots[i], poses[i])
+		_step(1)
+
+
+func _pin_one(slot: int, pos: Vector3, frames: int) -> void:
+	for _frame in frames:
+		_pose(slot, pos)
+		_step(1)
+
+
+func _shadow_dash(level: int, ranks: Dictionary, origin: Vector3 = Vector3.ZERO,
+		direction: Vector3 = RIGHT, stage: int = 0) -> void:
+	_setup(Rules.SPEC_SHADOW, stage, level, ranks, true, "")
+	_park()
+	game.ground = origin
+	game.dash_cd = 0.0
+	game.aim = direction
+	game.evade(direction)
+
+
+func _finish_dash() -> int:
+	var frames: int = 0
+	while float(game.dash) > 0.0 and frames < 120:
+		_step(1)
+		frames += 1
+	return frames
+
+
+func _earn_rush_impulse(level: int = 2, ranks: Dictionary = {}) -> bool:
+	_setup(Rules.SPEC_RUSH, 1, level, ranks, true, "")
+	_park()
+	var slot: int = _grunt_slot()
+	_set_variant_health(slot, Horde.VARIANT_GRUNT, 100000)
+	var pos: Vector3 = Vector3(1.0, 0.0, 0.0)
+	_pose(slot, pos)
+	game.aim = RIGHT
+	game.ground = Vector3.ZERO
+	game.evade(RIGHT)
+	var frames: int = 0
+	while float(game.dash) > 0.0 and frames < 120:
+		_pose(slot, pos)
+		_step(1)
+		frames += 1
+	return bool(lab.battle.impulse)
+
+
+# ---------------------------------------------------------------------------
 # Menu, offers, freeze and restart.
 
 func _test_ui_offers_and_freeze() -> void:
@@ -538,8 +794,10 @@ func _test_ui_offers_and_freeze() -> void:
 			"arena key %d rebuilds its crowd" % (stage + 1))
 		check(_elite_slots().size() == STAGE_ELITES[stage],
 			"arena key %d keeps its captains" % (stage + 1))
-		check(bool(game.can_dash()) and bool(game.can_spin()) and bool(game.can_slam()),
-			"arena key %d leaves all moves unlocked" % (stage + 1))
+		var slam_open: bool = bool(Rules.slam_unlocked(int(lab.spec), int(keep_ranks[Rules.SK_GRAVITY])))
+		check(bool(game.can_dash()) and bool(game.can_spin()) and bool(game.can_slam()) == slam_open
+			and bool(lab.battle.can_slam(lab)) == slam_open,
+			"arena key %d keeps dojo move unlocks in contract state" % (stage + 1))
 		check(int(lab.spec) == keep_spec and _ranks_equal(keep_ranks) and int(lab.used()) == keep_used
 			and int(lab.level) == keep_level and String(lab.menu) == "",
 			"arena key %d keeps build and combat focus" % (stage + 1))
@@ -571,7 +829,8 @@ func _test_ui_offers_and_freeze() -> void:
 		"R retains spec and skills")
 	var battle_obj: Variant = lab.battle
 	check(int(battle_obj.focus) == -1 and int(battle_obj.stacks) == 0 and not bool(battle_obj.impulse)
-		and is_zero_approx(float(battle_obj.shadow_time)) and float(battle_obj.shadow_swing) < 0.0
+		and is_zero_approx(float(battle_obj.slam_cd)) and _battle_shadows_clean()
+		and _shadow_fields_valid() and not _old_shadow_fields_present()
 		and _effect_count() == 0, "R clears battle state and effects")
 	check(_count() == 36 and _living() == 36 and _elite_slots().size() == 2,
 		"R rebuilds the arena crowd")
@@ -621,8 +880,9 @@ func _test_stages_and_actions() -> void:
 			if int(variants[slot]) != Horde.VARIANT_ELITE or _get_health(slot) != 1200:
 				elite_hp_ok = false
 		check(elite_hp_ok, "stage %d captains have 1200 HP" % stage)
-		check(bool(game.can_dash()) and bool(game.can_spin()) and bool(game.can_slam()),
-			"stage %d unlocks dash, spin and slam" % stage)
+		check(bool(game.can_dash()) and bool(game.can_spin()) and not bool(game.can_slam())
+			and not bool(lab.battle.can_slam(lab)),
+			"stage %d keeps dash and spin open but duelist slam locked without gravity" % stage)
 		var combat: Variant = game.combat
 		check(absf(float(combat.blade_radius()) - STAGE_REACH[stage]) < 0.002,
 			"stage %d base reach is %.2f" % [stage, STAGE_REACH[stage]])
@@ -738,7 +998,7 @@ func _test_spec_duelist() -> void:
 	check(int(battle_after_grunt.focus) == -1 and int(battle_after_grunt.stacks) == 0,
 		"duelist grunt hits do not create focus")
 
-	# Target change resets the series even inside the two-second window.
+	# Target change resets the series even inside the five-second window.
 	_setup(1, 1, 2, {}, true, "")
 	elites = _elite_slots()
 	e0 = elites[0]
@@ -752,20 +1012,23 @@ func _test_spec_duelist() -> void:
 		"duelist switches focus to second elite at x1")
 	var back_a: int = _one_hit(e0, Horde.VARIANT_ELITE, 100000, FWD * 0.9, 52)
 	check(first_a == 28 and first_b == 28 and back_a == 28,
-		"duelist target change resets multiplier inside 2s (got %d, %d, %d)"
+		"duelist target change resets multiplier inside 5s (got %d, %d, %d)"
 		% [first_a, first_b, back_a])
 	check(int(battle_obj2.focus) == e0, "duelist focus returns to the new target")
 
-	# Timeout after more than two seconds resets the series.
+	# Timeout after five seconds resets the series.
 	_setup(1, 1, 2, {}, true, "")
 	elites = _elite_slots()
 	e0 = elites[0]
 	var first_hit: int = _one_hit(e0, Horde.VARIANT_ELITE, 100000, FWD * 0.9, 52)
 	_park()
-	_step(130)
+	_step(242)
 	var battle_obj3: Variant = lab.battle
+	check(int(battle_obj3.focus) == e0 and int(battle_obj3.stacks) == 0,
+		"duelist focus survives at 4.9s")
+	_step(12)
 	check(int(battle_obj3.focus) == -1 and int(battle_obj3.stacks) == 0,
-		"duelist focus resets after 2s")
+		"duelist focus resets after 5s")
 	var after_timeout: int = _one_hit(e0, Horde.VARIANT_ELITE, 100000, FWD * 0.9, 4)
 	check(first_hit == 28 and after_timeout == 28,
 		"duelist timeout resets multiplier (got %d then %d)" % [first_hit, after_timeout])
@@ -794,25 +1057,26 @@ func _test_spec_duelist() -> void:
 	_attack()
 	var after_respawn_hit: int = before_respawn_hit - _get_health(e0)
 	check(after_respawn_hit == 28,
-		"duelist death/respawn reset multiplier inside 2s (got %d)" % after_respawn_hit)
+		"duelist death/respawn reset multiplier inside 5s (got %d)" % after_respawn_hit)
 
 
 func _test_spec_rush() -> void:
+	# Rush dash sweep and impulse earning with the shorter dojo dash.
 	_setup(2, 1, 2, {}, true, "")
 	_park()
-	var s0: int = _grunt_slot()
-	var s1: int = (s0 + 1) % _count()
-	var s2: int = (s0 + 2) % _count()
-	if s1 == s0:
-		s1 = 1
-	if s2 == s0 or s2 == s1:
-		s2 = 2
+	var trio: Array[int] = _distinct_grunt_slots(3)
+	var s0: int = trio[0]
+	var s1: int = trio[1]
+	var s2: int = trio[2]
+	var pos0: Vector3 = Vector3(1.0, 0.0, 0.0)
+	var pos1: Vector3 = Vector3(2.6, 0.0, 0.0)
+	var pos2: Vector3 = Vector3(1.0, 0.0, 2.5)
 	_set_variant_health(s0, Horde.VARIANT_GRUNT, 100000)
 	_set_variant_health(s1, Horde.VARIANT_GRUNT, 100000)
 	_set_variant_health(s2, Horde.VARIANT_GRUNT, 100000)
-	_pose(s0, Vector3(2.0, 0.0, 0.0))
-	_pose(s1, Vector3(4.0, 0.0, 0.0))
-	_pose(s2, Vector3(2.0, 0.0, 2.5))
+	_pose(s0, pos0)
+	_pose(s1, pos1)
+	_pose(s2, pos2)
 	var before0: int = _get_health(s0)
 	var before1: int = _get_health(s1)
 	var before2: int = _get_health(s2)
@@ -820,13 +1084,18 @@ func _test_spec_rush() -> void:
 	game.aim = RIGHT
 	game.ground = Vector3.ZERO
 	game.evade(RIGHT)
-	check(float(game.dash) > 0.0, "rush dash starts")
+	check(float(game.dash) > 0.0 and absf(float(game.dash) - Rules.DASH_TIME) < 0.001,
+		"rush dash starts with dojo dash time")
 	check(not bool(battle_obj.impulse), "rush dash starts without impulse")
+	check(absf(float(battle_obj.slam_radius(lab, T.SLAM_RADIUS)) - 2.5) < 0.001,
+		"rush slam radius without impulse is 2.5m")
 	var frames: int = 0
 	while float(game.dash) > 0.0 and frames < 120:
+		_pose(s0, pos0)
+		_pose(s1, pos1)
+		_pose(s2, pos2)
 		_step(1)
 		frames += 1
-	_step(3)
 	var delta0: int = before0 - _get_health(s0)
 	var delta1: int = before1 - _get_health(s1)
 	var delta2: int = before2 - _get_health(s2)
@@ -836,6 +1105,10 @@ func _test_spec_rush() -> void:
 		% [dash_damage, delta0, delta1])
 	check(delta2 == 0, "rush dash misses off-path enemy (got %d)" % delta2)
 	check(bool(battle_obj.impulse), "rush dash hit earns impulse")
+	check(absf(float(battle_obj.slam_radius(lab, T.SLAM_RADIUS)) - 3.0) < 0.001,
+		"rush impulse slam radius is 3m")
+	check(bool(battle_obj.can_slam(lab)) and is_zero_approx(float(battle_obj.slam_cd)),
+		"rush slam is ready after the dash")
 
 	# A dash that hits nobody does not earn impulse.
 	_setup(2, 1, 2, {}, true, "")
@@ -848,10 +1121,13 @@ func _test_spec_rush() -> void:
 		_step(1)
 		frames += 1
 	check(not bool(lab.battle.impulse), "empty rush dash earns no impulse")
+	check(absf(float(lab.battle.slam_radius(lab, T.SLAM_RADIUS)) - 2.5) < 0.001,
+		"empty rush dash keeps the 2.5m slam radius")
 
-	# Baseline slam without impulse.
+	# Baseline rush slam at level 2 uses profile.damage[0] and starts a 3s cd.
 	_setup(2, 1, 2, {}, true, "")
 	_park()
+	battle_obj = lab.battle
 	var slam_slot: int = _grunt_slot()
 	_set_variant_health(slam_slot, Horde.VARIANT_GRUNT, 100000)
 	_pose(slam_slot, FWD * 1.5)
@@ -861,147 +1137,735 @@ func _test_spec_rush() -> void:
 	game.attack(false)
 	_step(1)
 	var plain_slam: int = before_plain_slam - _get_health(slam_slot)
-	check(absf(float(plain_slam) - float(T.SLAM_DAMAGE)) <= 1.0,
-		"rush plain slam uses base damage (expected %d, got %d)" % [T.SLAM_DAMAGE, plain_slam])
+	var expected_plain: int = roundi(float(BASE_DAMAGE[0]) * Rules.slam_mult(Rules.SPEC_RUSH, 2, false))
+	check(plain_slam == expected_plain,
+		"rush plain slam uses base damage (expected %d, got %d)" % [expected_plain, plain_slam])
+	check(absf(float(battle_obj.slam_cd) - (Rules.slam_cd(Rules.SPEC_RUSH) - STEP)) < 0.02,
+		"rush slam starts its 3s cooldown")
+	check(not bool(battle_obj.can_slam(lab)) and not bool(game.can_slam()),
+		"slam cooldown blocks rush slam")
 
-	# Impulse slam: +50% damage on hit and halves remaining dash cooldown.
+	# Plain slam radius boundary: inside 2.5m is hit, 3.1m is missed.
 	_setup(2, 1, 2, {}, true, "")
 	_park()
-	var dash_slot: int = _grunt_slot()
-	var slam_target: int = (dash_slot + 1) % _count()
-	if slam_target == dash_slot:
-		slam_target = 1
-	_set_variant_health(dash_slot, Horde.VARIANT_GRUNT, 100000)
-	_pose(dash_slot, Vector3(2.0, 0.0, 0.0))
+	var pair: Array[int] = _distinct_grunt_slots(2)
+	var near_slot: int = pair[0]
+	var far_slot: int = pair[1]
+	_set_variant_health(near_slot, Horde.VARIANT_GRUNT, 100000)
+	_set_variant_health(far_slot, Horde.VARIANT_GRUNT, 100000)
+	_pose(near_slot, Vector3(1.5, 0.0, 0.0))
+	_pose(far_slot, Vector3(3.1, 0.0, 0.0))
 	game.aim = RIGHT
-	game.ground = Vector3.ZERO
-	game.evade(RIGHT)
-	frames = 0
-	while float(game.dash) > 0.0 and frames < 120:
-		_step(1)
-		frames += 1
-	battle_obj = lab.battle
-	check(bool(battle_obj.impulse), "rush impulse earned before slam")
-	var hero_pos: Vector3 = game.ground
-	var slam_spot: Vector3 = Vector3(hero_pos.x, 0.0, hero_pos.z) + FWD * 1.2
-	_park()
-	_set_variant_health(slam_target, Horde.VARIANT_GRUNT, 100000)
-	_pose(slam_target, slam_spot)
-	var before_impulse_slam: int = _get_health(slam_target)
-	var cd_before: float = float(game.dash_cd)
+	var before_near: int = _get_health(near_slot)
+	var before_far: int = _get_health(far_slot)
 	game.jump()
 	game.attack(false)
 	_step(1)
-	var impulse_slam: int = before_impulse_slam - _get_health(slam_target)
-	var expected_slam: float = float(T.SLAM_DAMAGE) * 1.5
-	check(absf(float(impulse_slam) - expected_slam) <= 1.0,
-		"impulse slam adds 50%% damage (expected %.1f, got %d)" % [expected_slam, impulse_slam])
-	check(not bool(battle_obj.impulse), "impulse is consumed by the slam")
-	var expected_cd: float = maxf(0.0, cd_before - STEP) * 0.5
-	check(absf(float(game.dash_cd) - expected_cd) < 0.01,
-		"impulse slam hit halves remaining dash cooldown (expected %.3f, got %.3f)"
-		% [expected_cd, float(game.dash_cd)])
+	check(before_near - _get_health(near_slot) == expected_plain
+		and before_far - _get_health(far_slot) == 0,
+		"plain rush slam uses the 2.5m radius boundary")
 
-
-func _test_spec_shadow() -> void:
-	_setup(3, 1, 2, {}, true, "")
+	# Stage 2 scaling applies profile.damage[0] exactly once for slam damage.
+	_setup(2, 2, 2, {}, true, "")
 	_park()
-	var start: Vector3 = game.ground
-	var battle_obj: Variant = lab.battle
-	game.aim = RIGHT
-	game.evade(RIGHT)
-	check(absf(float(battle_obj.shadow_time) - 3.0) < 0.001,
-		"shadow starts with 3s lifetime")
-	check(_flat_distance(battle_obj.shadow_pos, start) < 0.01, "shadow anchors at dash start")
-	check((battle_obj.shadow_dir as Vector3).dot(RIGHT) > 0.99, "shadow records dash direction")
-	check(float(battle_obj.shadow_swing) < 0.0, "shadow is idle before copies")
-	var frames: int = 0
-	while float(game.dash) > 0.0 and frames < 120:
-		_step(1)
-		frames += 1
-	check(_flat_distance(battle_obj.shadow_pos, start) < 0.01, "shadow stays stationary while hero dashes")
-	check(float(game.ground.x) > 4.0, "hero leaves the shadow behind")
-	check(float(battle_obj.shadow_time) > 2.3 and float(battle_obj.shadow_time) <= 3.0,
-		"shadow lifetime drains while active")
+	var scaled_slot: int = _grunt_slot()
+	_set_variant_health(scaled_slot, Horde.VARIANT_GRUNT, 100000)
+	_pose(scaled_slot, FWD * 1.5)
+	game.aim = FWD
+	var before_scaled: int = _get_health(scaled_slot)
+	game.jump()
+	game.attack(false)
+	_step(1)
+	var scaled_slam: int = before_scaled - _get_health(scaled_slot)
+	var expected_scaled: int = roundi(float(BASE_DAMAGE[0]) * 1.85)
+	check(scaled_slam == expected_scaled,
+		"stage 2 rush slam scales base damage once (expected %d, got %d)" % [expected_scaled, scaled_slam])
 
-	var slot: int = _grunt_slot()
-	var shadow_target_pos: Vector3 = start + RIGHT * 1.2
+	# Impulse slam: x1.5 damage, x1.5 radius, consumes impulse, no dash refund.
+	_setup(2, 1, 2, {}, true, "")
 	_park()
-	_set_variant_health(slot, Horde.VARIANT_GRUNT, 100000)
-	_pose(slot, shadow_target_pos)
-	game.aim = Vector3.LEFT
-	var before: int = _get_health(slot)
-	check(_attack(), "hero swing scheduled with active shadow")
-	_pose(slot, shadow_target_pos)
-	check(_get_health(slot) == before, "shadow copy is delayed, not instant")
-	var hit_frame: int = -1
-	var seen_swing: bool = false
-	var seen_swing_done: bool = false
-	var effect_seen: bool = false
-	var early_damage: bool = false
-	for frame in 60:
-		_pose(slot, shadow_target_pos)
-		_step(1)
-		var swing: float = float(battle_obj.shadow_swing)
-		if swing >= 0.0 and swing <= 1.0:
-			seen_swing = true
-		if seen_swing and swing < 0.0:
-			seen_swing_done = true
-		if hit_frame < 0 and _get_health(slot) != before:
-			hit_frame = frame + 1
-			if hit_frame < 28:
-				early_damage = true
-		if not effect_seen and _effect_count("shadow") > 0:
-			effect_seen = true
-			var ev: Dictionary = _find_effect("shadow")
-			check(_effect_valid(ev) and _flat_distance(ev["at"], start) < 0.05
-				and (ev["dir"] as Vector3).dot(RIGHT) > 0.99 and float(ev["radius"]) > 2.0,
-				"shadow slash event is valid at the shadow")
-	check(not early_damage, "shadow copy never lands before 0.5s")
-	var delta: int = before - _get_health(slot)
-	var expected_shadow: int = roundi(float(BASE_DAMAGE[0]) * 0.25)
-	check(hit_frame >= 28 and hit_frame <= 32,
-		"shadow copies swing after about 0.5s (frame %d)" % hit_frame)
-	check(absf(float(delta) - float(expected_shadow)) <= 1,
-		"shadow copy deals 25%% base (expected %d, got %d)" % [expected_shadow, delta])
-	check(seen_swing and seen_swing_done, "shadow swing phase runs 0..1 then stops")
-	check(effect_seen and int(battle_obj.shadow_combo) == 0, "shadow records copied combo")
-	_pose(slot, shadow_target_pos)
-	_step(30)
-	check(_get_health(slot) == before - delta, "shadow copies one swing once")
-
-	# Expiry after 3s stops copies entirely.
-	_setup(3, 1, 2, {}, true, "")
-	_park()
+	battle_obj = lab.battle
+	var dash_slot: int = _grunt_slot()
+	_set_variant_health(dash_slot, Horde.VARIANT_GRUNT, 100000)
+	_pose(dash_slot, Vector3(1.0, 0.0, 0.0))
 	game.aim = RIGHT
 	game.ground = Vector3.ZERO
 	game.evade(RIGHT)
 	frames = 0
 	while float(game.dash) > 0.0 and frames < 120:
+		_pose(dash_slot, Vector3(1.0, 0.0, 0.0))
 		_step(1)
 		frames += 1
+	check(bool(battle_obj.impulse), "rush impulse earned before slam")
+	var hero_pos: Vector3 = game.ground
+	var center: Vector3 = Vector3(hero_pos.x, 0.0, hero_pos.z)
+	_park()
+	pair = _distinct_grunt_slots(2)
+	var target_a: int = pair[0]
+	var target_b: int = pair[1]
+	var spot_a: Vector3 = center + FWD * 1.2
+	var spot_b: Vector3 = center + LEFT * 3.0
+	_set_variant_health(target_a, Horde.VARIANT_GRUNT, 100000)
+	_set_variant_health(target_b, Horde.VARIANT_GRUNT, 100000)
+	_pose(target_a, spot_a)
+	_pose(target_b, spot_b)
+	var before_a: int = _get_health(target_a)
+	var before_b: int = _get_health(target_b)
+	var cd_before: float = float(game.dash_cd)
+	game.jump()
+	check(bool(battle_obj.impulse), "impulse persists while jumping")
+	game.attack(false)
+	check(bool(battle_obj.impulse), "impulse persists until slam impact")
+	_step(1)
+	var impulse_delta_a: int = before_a - _get_health(target_a)
+	var impulse_delta_b: int = before_b - _get_health(target_b)
+	var expected_impulse: int = roundi(float(BASE_DAMAGE[0]) * Rules.slam_mult(Rules.SPEC_RUSH, 2, true))
+	check(impulse_delta_a == expected_impulse and impulse_delta_b == expected_impulse,
+		"impulse slam deals x1.5 damage inside its 3m radius (expected %d, got %d and %d)"
+		% [expected_impulse, impulse_delta_a, impulse_delta_b])
+	check(not bool(battle_obj.impulse), "impulse is consumed by the slam")
+	var expected_cd: float = maxf(0.0, cd_before - STEP)
+	check(absf(float(game.dash_cd) - expected_cd) < 0.02,
+		"slam hit does not refund or halve dash cooldown (expected %.3f, got %.3f)"
+		% [expected_cd, float(game.dash_cd)])
+	var waited: int = 0
+	while float(battle_obj.slam_cd) > 0.0 and waited < 240:
+		_step(1)
+		waited += 1
+	check(waited >= 176 and waited <= 182, "rush slam cooldown counts down about 3s (frames %d)" % waited)
+	check(bool(battle_obj.can_slam(lab)) and bool(game.can_slam()),
+		"rush slam becomes available after its cooldown")
+
+	# Level 10 impulse slam uses the leveled rush multiplier.
+	check(_earn_rush_impulse(10), "level 10 rush dash earns impulse")
+	battle_obj = lab.battle
+	hero_pos = game.ground
+	center = Vector3(hero_pos.x, 0.0, hero_pos.z)
+	_park()
+	var top_slot: int = _grunt_slot()
+	_set_variant_health(top_slot, Horde.VARIANT_GRUNT, 100000)
+	_pose(top_slot, center + FWD * 1.2)
+	game.aim = FWD
+	var before_top: int = _get_health(top_slot)
+	game.jump()
+	game.attack(false)
+	_step(1)
+	var top_delta: int = before_top - _get_health(top_slot)
+	var expected_top: int = roundi(float(BASE_DAMAGE[0]) * Rules.slam_mult(Rules.SPEC_RUSH, 10, true))
+	check(top_delta == expected_top,
+		"level 10 impulse slam uses leveled multiplier (expected %d, got %d)" % [expected_top, top_delta])
+
+
+func _test_slam_unlock_and_cd() -> void:
+	var locked_specs: Array[int] = [Rules.SPEC_BLADE, Rules.SPEC_DUELIST, Rules.SPEC_SHADOW]
+	for spec in locked_specs:
+		_setup(spec, 1, 2, {}, true, "")
+		_park()
+		var battle_obj: Variant = lab.battle
+		check(not bool(battle_obj.can_slam(lab)) and not bool(game.can_slam())
+			and absf(float(battle_obj.slam_radius(lab, T.SLAM_RADIUS)) - 2.0) < 0.001,
+			"spec %d slam starts locked and uses 2m radius" % spec)
+		var slot: int = _grunt_slot()
+		_set_variant_health(slot, Horde.VARIANT_GRUNT, 100000)
+		_pose(slot, FWD * 1.5)
+		game.aim = FWD
+		var before: int = _get_health(slot)
+		game.jump()
+		game.attack(false)
+		_step(1)
+		check(_get_health(slot) == before and is_zero_approx(float(battle_obj.slam_cd))
+			and bool(game.jumping),
+			"spec %d locked slam is rejected without gravity" % spec)
+
+		_setup(spec, 1, 2, {Rules.SK_GRAVITY: 1}, true, "")
+		_park()
+		battle_obj = lab.battle
+		check(bool(battle_obj.can_slam(lab)) and bool(game.can_slam()),
+			"spec %d gravity card unlocks slam" % spec)
+		check(absf(float(battle_obj.slam_radius(lab, T.SLAM_RADIUS)) - 2.0) < 0.001,
+			"spec %d gravity slam keeps the 2m impact radius" % spec)
+		slot = _grunt_slot()
+		_set_variant_health(slot, Horde.VARIANT_GRUNT, 100000)
+		_pose(slot, FWD * 1.5)
+		game.aim = FWD
+		before = _get_health(slot)
+		game.jump()
+		game.attack(false)
+		_step(1)
+		var delta: int = before - _get_health(slot)
+		var expected: int = roundi(float(BASE_DAMAGE[0]) * Rules.slam_mult(spec, 2, false))
+		check(delta == expected,
+			"spec %d gravity slam deals base damage (expected %d, got %d)" % [spec, expected, delta])
+		check(absf(float(battle_obj.slam_cd) - (Rules.slam_cd(spec) - STEP)) < 0.02,
+			"spec %d gravity slam starts its %.0fs cooldown" % [spec, Rules.slam_cd(spec)])
+		check(not bool(battle_obj.can_slam(lab)) and not bool(game.can_slam()),
+			"spec %d slam cooldown blocks a second slam" % spec)
+		if spec == Rules.SPEC_BLADE:
+			var waited: int = 0
+			while float(battle_obj.slam_cd) > 0.0 and waited < 500:
+				_step(1)
+				waited += 1
+			check(waited >= 356 and waited <= 362,
+				"non-rush slam cooldown lasts about 6s (frames %d)" % waited)
+			check(bool(battle_obj.can_slam(lab)) and bool(game.can_slam()),
+				"non-rush slam becomes available after its cooldown")
+
+
+func _test_spec_shadow() -> void:
+	_shadow_dash(2, {})
+	var battle_obj: Variant = lab.battle
+	var arr: Array = _shadow_array()
+	var active: Array[int] = _active_shadow_slots()
+	var start: Vector3 = Vector3.ZERO
+	check(arr.size() == 4 and active.size() == 1, "shadow dash leaves one active clone in four slots")
+	check(_shadow_fields_valid(), "all four shadow slots expose the clone fields")
+	check(lab.aim_point == Vector3.INF, "shadow clone needs no player click")
+	check(not _old_shadow_fields_present(), "legacy shadow fields are removed")
+	if active.is_empty():
+		return
+	var sh: Variant = arr[active[0]]
+	check(absf(_s_remaining(sh) - Rules.shadow_life(2)) < 0.001,
+		"level 2 shadow starts with 5s lifetime")
+	check(_flat_distance(_s_pos(sh), start) < 0.05, "shadow anchors at dash start")
+	check(_s_dir(sh).dot(RIGHT) > 0.99, "shadow copies dash direction")
+	check(_s_attacks(sh) == 0 and not _s_spinning(sh), "shadow starts idle")
+	var dash_frames: int = _finish_dash()
+	check(_flat_distance(game.ground, start) > 2.0, "hero leaves the shadow behind")
+	check(_flat_distance(_s_pos(sh), start) < 0.05, "shadow stays stationary while hero dashes")
+	check(_s_remaining(sh) > 4.5 and _s_remaining(sh) <= Rules.shadow_life(2),
+		"shadow lifetime drains while active")
+
+	# Level 2: narrow single-target attack on its own one-second interval.
+	var pair: Array[int] = _distinct_grunt_slots(2)
+	var a: int = pair[0]
+	var b: int = pair[1]
+	var pos_a: Vector3 = start + RIGHT * 1.0
+	var pos_b: Vector3 = start + RIGHT * 1.8
+	_set_variant_health(a, Horde.VARIANT_GRUNT, 100000)
+	_set_variant_health(b, Horde.VARIANT_GRUNT, 100000)
+	_pose(a, pos_a)
+	_pose(b, pos_b)
+	var ha: int = _get_health(a)
+	var hb: int = _get_health(b)
+	var hit_frame: int = -1
+	var total_frames: int = dash_frames
+	for _f in 90:
+		_pose(a, pos_a)
+		_pose(b, pos_b)
+		_step(1)
+		total_frames += 1
+		if _get_health(a) != ha or _get_health(b) != hb:
+			hit_frame = total_frames
+			break
+	var delta_a: int = ha - _get_health(a)
+	var delta_b: int = hb - _get_health(b)
+	var expected_shadow: int = roundi(float(BASE_DAMAGE[0]) * Rules.shadow_pct(2))
+	check(hit_frame >= 18 and hit_frame <= 22,
+		"level 2 clone first attacks after the short target retry (frame %d)" % hit_frame)
+	var first_total: int = total_frames
+	var second_frame: int = -1
+	for _f in 90:
+		_pose(a, pos_a)
+		_pose(b, pos_b)
+		_step(1)
+		total_frames += 1
+		if _s_attacks(sh) >= 2:
+			second_frame = total_frames
+			break
+	var expected_gap2: int = roundi(Rules.shadow_interval(2) * 60.0)
+	check(second_frame > first_total
+		and absf(float(second_frame - first_total) - float(expected_gap2)) <= 2.0,
+		"level 2 clone repeats its %.1fs interval (gap %d)"
+		% [Rules.shadow_interval(2), second_frame - first_total])
+	check((delta_a > 0 and delta_b == 0) or (delta_b > 0 and delta_a == 0),
+		"level 2 clone narrows to a single target")
+	check(delta_a + delta_b == expected_shadow,
+		"level 2 clone deals 25%% base (expected %d, got %d)" % [expected_shadow, delta_a + delta_b])
+	check(_s_attacks(sh) == 2, "clone increments its own attack count")
+	var hit_pos: Vector3 = pos_a if delta_a > 0 else pos_b
+	var to_hit: Vector3 = hit_pos - _s_pos(sh)
+	to_hit.y = 0.0
+	to_hit = to_hit.normalized()
+	check(_s_dir(sh).dot(to_hit) > 0.95, "clone turns toward its chosen target")
+	check(_flat_distance(_s_pos(sh), start) < 0.05, "shadow remains stationary while attacking")
+
+	# Player swings never trigger an immediate clone copy.
+	var attacks_before: int = _s_attacks(sh)
+	var hp_a_now: int = _get_health(a)
+	var hp_b_now: int = _get_health(b)
+	game.aim = Vector3.LEFT
+	check(_attack(), "player swing during active shadow lands")
+	check(_s_attacks(sh) == attacks_before and _get_health(a) == hp_a_now
+		and _get_health(b) == hp_b_now, "player attack does not trigger an instant clone swing")
+	_pose(a, pos_a)
+	_pose(b, pos_b)
+	_step(1)
+	total_frames += 1
+	check(_s_attacks(sh) == attacks_before and _get_health(a) == hp_a_now
+		and _get_health(b) == hp_b_now, "player swing is not cloned between clone intervals")
+
+	# Expiry after 5s stops attacks and clears the slot.
 	var expire_frames: int = 0
-	while float(battle_obj.shadow_time) > 0.0 and expire_frames < 240:
+	while _active_shadow_count() > 0 and expire_frames < 420:
+		_pose(a, pos_a)
+		_pose(b, pos_b)
 		_step(1)
 		expire_frames += 1
-	check(is_zero_approx(float(battle_obj.shadow_time)) and absf(float(battle_obj.shadow_swing) + 1.0) < 0.001,
-		"shadow expires after 3s of combat time")
-	var expired_slot: int = _grunt_slot()
-	_park()
-	_set_variant_health(expired_slot, Horde.VARIANT_GRUNT, 100000)
-	_pose(expired_slot, start + RIGHT * 1.2)
-	game.aim = Vector3.LEFT
-	var expired_before: int = _get_health(expired_slot)
-	_attack()
-	for frame in 45:
-		_pose(expired_slot, start + RIGHT * 1.2)
+		total_frames += 1
+	check(_active_shadow_count() == 0 and _battle_shadows_clean(),
+		"level 2 shadow expires after 5s")
+	check(total_frames >= 298 and total_frames <= 304,
+		"expiry timing matches the 5s lifetime (total frames %d)" % total_frames)
+	var expired_attacks: int = _s_attacks(sh)
+	var expired_a: int = _get_health(a)
+	var expired_b: int = _get_health(b)
+	var expire_slots: Array[int] = [a, b]
+	var expire_poses: Array[Vector3] = [pos_a, pos_b]
+	_pin_frames(expire_slots, expire_poses, 90)
+	check(_get_health(a) == expired_a and _get_health(b) == expired_b
+		and _s_attacks(sh) == expired_attacks, "expired shadow stops attacking")
+	check(_effect_count("shadow") == 0, "shadow slash effects expire with the clone")
+
+	# Level 2 radius misses a target beyond 2.5m.
+	_shadow_dash(2, {})
+	_finish_dash()
+	var radius_slot: int = _grunt_slot()
+	_set_variant_health(radius_slot, Horde.VARIANT_GRUNT, 100000)
+	var far_pos: Vector3 = RIGHT * 3.2
+	_pose(radius_slot, far_pos)
+	_pin_one(radius_slot, far_pos, 75)
+	check(_get_health(radius_slot) == 100000, "level 2 shadow radius misses at 3.2m")
+
+	# Retarget: after the first target leaves, the clone turns to a new one behind it.
+	_shadow_dash(2, {})
+	_finish_dash()
+	arr = _shadow_array()
+	active = _active_shadow_slots()
+	if active.is_empty():
+		return
+	sh = arr[active[0]]
+	pair = _distinct_grunt_slots(2)
+	a = pair[0]
+	b = pair[1]
+	pos_a = RIGHT * 1.5
+	pos_b = LEFT * 1.8
+	_set_variant_health(a, Horde.VARIANT_GRUNT, 100000)
+	_set_variant_health(b, Horde.VARIANT_GRUNT, 100000)
+	_pose(a, pos_a)
+	_pose(b, FAR)
+	ha = _get_health(a)
+	var retarget_frames: int = 0
+	while retarget_frames < 100 and _get_health(a) == ha:
+		_pose(a, pos_a)
+		_pose(b, FAR)
 		_step(1)
-	check(_get_health(expired_slot) == expired_before and _effect_count("shadow") == 0,
-		"expired shadow does not copy swings")
+		retarget_frames += 1
+	check(_get_health(a) < ha and _s_attacks(sh) == 1, "retarget setup hits the first target")
+	var ha_after: int = _get_health(a)
+	hb = _get_health(b)
+	_pose(a, FAR)
+	_pose(b, pos_b)
+	retarget_frames = 0
+	while retarget_frames < 100 and _get_health(b) == hb:
+		_pose(a, FAR)
+		_pose(b, pos_b)
+		_step(1)
+		retarget_frames += 1
+	var retarget_delta: int = hb - _get_health(b)
+	check(retarget_delta == expected_shadow,
+		"clone retargets and damages a new enemy (got %d)" % retarget_delta)
+	check(_get_health(a) == ha_after, "parked old target is not hit again")
+	var to_new: Vector3 = pos_b - _s_pos(sh)
+	to_new.y = 0.0
+	to_new = to_new.normalized()
+	check(_s_dir(sh).dot(to_new) > 0.9, "clone direction follows its retargeted enemy")
+
+
+func _test_shadow_progression() -> void:
+	# Level 4: 7s life, 3m radius, 35% power, 0.9s interval, wide 120 degrees.
+	_shadow_dash(4, {})
+	var arr: Array = _shadow_array()
+	var active: Array[int] = _active_shadow_slots()
+	if active.is_empty():
+		check(false, "level 4 shadow spawns")
+		return
+	var sh: Variant = arr[active[0]]
+	check(absf(_s_remaining(sh) - Rules.shadow_life(4)) < 0.001,
+		"level 4 shadow starts with 7s lifetime")
+	var dash_frames: int = _finish_dash()
+	var slots: Array[int] = _distinct_grunt_slots(3)
+	var front: int = slots[0]
+	var side: int = slots[1]
+	var outside: int = slots[2]
+	var pos_front: Vector3 = RIGHT * 1.0
+	var dir_side: Vector3 = Vector3(cos(deg_to_rad(50.0)), 0.0, sin(deg_to_rad(50.0)))
+	var dir_out: Vector3 = Vector3(cos(deg_to_rad(150.0)), 0.0, sin(deg_to_rad(150.0)))
+	var pos_side: Vector3 = dir_side * 2.5
+	var pos_out: Vector3 = dir_out * 2.5
+	var pin_slots: Array[int] = [front, side, outside]
+	var pin_poses: Array[Vector3] = [pos_front, pos_side, pos_out]
+	for slot in pin_slots:
+		_set_variant_health(slot, Horde.VARIANT_GRUNT, 100000)
+	_pose(front, pos_front)
+	_pose(side, pos_side)
+	_pose(outside, pos_out)
+	var total_frames: int = dash_frames
+	var hit_frame: int = -1
+	for _f in 85:
+		for i in pin_slots.size():
+			_pose(pin_slots[i], pin_poses[i])
+		_step(1)
+		total_frames += 1
+		if _get_health(front) != 100000 or _get_health(side) != 100000:
+			hit_frame = total_frames
+			break
+	var expected4: int = roundi(float(BASE_DAMAGE[0]) * Rules.shadow_pct(4))
+	check(hit_frame >= 18 and hit_frame <= 22,
+		"level 4 clone first attacks after the short target retry (frame %d)" % hit_frame)
+	check(100000 - _get_health(front) == expected4 and 100000 - _get_health(side) == expected4,
+		"level 4 wide 120-degree cone hits front and 50-degree flank at 35%% power")
+	check(_get_health(outside) == 100000, "level 4 wide cone misses a 150-degree target")
+	var second_frame4: int = -1
+	for _f in 80:
+		for i in pin_slots.size():
+			_pose(pin_slots[i], pin_poses[i])
+		_step(1)
+		total_frames += 1
+		if _s_attacks(sh) >= 2:
+			second_frame4 = total_frames
+			break
+	var expected_gap4: int = roundi(Rules.shadow_interval(4) * 60.0)
+	check(second_frame4 > hit_frame
+		and absf(float(second_frame4 - hit_frame) - float(expected_gap4)) <= 2.0,
+		"level 4 clone repeats its %.1fs interval (gap %d)"
+		% [Rules.shadow_interval(4), second_frame4 - hit_frame])
+
+	# Level 7: 10s life, 45% power, 0.8s interval, every third attack circular.
+	_shadow_dash(7, {})
+	arr = _shadow_array()
+	active = _active_shadow_slots()
+	if active.is_empty():
+		check(false, "level 7 shadow spawns")
+		return
+	sh = arr[active[0]]
+	check(absf(_s_remaining(sh) - Rules.shadow_life(7)) < 0.001,
+		"level 7 shadow starts with 10s lifetime")
+	_finish_dash()
+	var pair: Array[int] = _distinct_grunt_slots(2)
+	front = pair[0]
+	var behind: int = pair[1]
+	pos_front = RIGHT * 1.0
+	var pos_behind: Vector3 = LEFT * 2.0
+	pin_slots = [front, behind]
+	pin_poses = [pos_front, pos_behind]
+	_set_variant_health(front, Horde.VARIANT_GRUNT, 100000)
+	_set_variant_health(behind, Horde.VARIANT_GRUNT, 100000)
+	_pose(front, pos_front)
+	_pose(behind, pos_behind)
+	var early_spin: bool = false
+	var early_behind: bool = false
+	var spin_at_third: bool = false
+	var poll: int = 0
+	while _s_attacks(sh) < 3 and poll < 220:
+		for i in pin_slots.size():
+			_pose(pin_slots[i], pin_poses[i])
+		_step(1)
+		poll += 1
+		var attacks_now: int = _s_attacks(sh)
+		if attacks_now < 3 and _s_spinning(sh):
+			early_spin = true
+		if attacks_now < 3 and _get_health(behind) != 100000:
+			early_behind = true
+		if attacks_now >= 3 and _s_spinning(sh):
+			spin_at_third = true
+	for _f in 24:
+		if spin_at_third:
+			break
+		for i in pin_slots.size():
+			_pose(pin_slots[i], pin_poses[i])
+		_step(1)
+		if _s_spinning(sh):
+			spin_at_third = true
+	var expected7: int = roundi(float(BASE_DAMAGE[0]) * Rules.shadow_pct(7))
+	check(_s_attacks(sh) == 3, "level 7 clone reaches its third attack")
+	check(not early_behind and not early_spin, "level 7 clone does not spin or hit behind before attack 3")
+	check(100000 - _get_health(behind) == expected7,
+		"level 7 every third attack is circular and hits behind (got %d)"
+		% (100000 - _get_health(behind)))
+	check(100000 - _get_health(front) == expected7 * 3,
+		"level 7 front target takes all three attacks")
+	check(spin_at_third, "level 7 clone marks its third circular attack as spinning")
+	check(_effect_count("shadow") > 0, "level 7 clone emits shadow slash effects")
+
+	# Level 10: 12s life, 4m radius, 55% power, 0.7s interval, every second circular.
+	_shadow_dash(10, {})
+	arr = _shadow_array()
+	active = _active_shadow_slots()
+	if active.is_empty():
+		check(false, "level 10 shadow spawns")
+		return
+	sh = arr[active[0]]
+	check(absf(_s_remaining(sh) - Rules.shadow_life(10)) < 0.001,
+		"level 10 shadow starts with 12s lifetime")
+	dash_frames = _finish_dash()
+	slots = _distinct_grunt_slots(3)
+	front = slots[0]
+	behind = slots[1]
+	var far_behind: int = slots[2]
+	pos_front = RIGHT * 1.0
+	pos_behind = LEFT * 2.0
+	var pos_far: Vector3 = LEFT * 4.6
+	pin_slots = [front, behind, far_behind]
+	pin_poses = [pos_front, pos_behind, pos_far]
+	for slot in pin_slots:
+		_set_variant_health(slot, Horde.VARIANT_GRUNT, 100000)
+	_pose(front, pos_front)
+	_pose(behind, pos_behind)
+	_pose(far_behind, pos_far)
+	total_frames = dash_frames
+	var first_frame: int = -1
+	var second_frame: int = -1
+	var front_first: int = 0
+	var behind_first: int = 0
+	var spin_second: bool = false
+	var poll_frames: int = 0
+	while _s_attacks(sh) < 2 and poll_frames < 130:
+		for i in pin_slots.size():
+			_pose(pin_slots[i], pin_poses[i])
+		_step(1)
+		poll_frames += 1
+		total_frames += 1
+		var attacks_now: int = _s_attacks(sh)
+		if attacks_now == 1 and first_frame < 0:
+			first_frame = total_frames
+			front_first = 100000 - _get_health(front)
+			behind_first = 100000 - _get_health(behind)
+		if attacks_now >= 2 and second_frame < 0:
+			second_frame = total_frames
+			if _s_spinning(sh):
+				spin_second = true
+	for _f in 20:
+		if spin_second:
+			break
+		for i in pin_slots.size():
+			_pose(pin_slots[i], pin_poses[i])
+		_step(1)
+		if _s_spinning(sh):
+			spin_second = true
+	var expected10: int = roundi(float(BASE_DAMAGE[0]) * Rules.shadow_pct(10))
+	var expected_gap10: int = roundi(Rules.shadow_interval(10) * 60.0)
+	check(first_frame >= 18 and first_frame <= 22,
+		"level 10 clone first attacks after the short target retry (frame %d)" % first_frame)
+	check(second_frame > first_frame
+		and absf(float(second_frame - first_frame) - float(expected_gap10)) <= 2.0,
+		"level 10 clone repeats its %.1fs interval (gap %d)"
+		% [Rules.shadow_interval(10), second_frame - first_frame])
+	check(front_first == expected10 and behind_first == 0,
+		"level 10 first attack hits the front for 55%% and misses behind")
+	check(100000 - _get_health(behind) == expected10,
+		"level 10 every second attack is circular and hits behind (got %d)"
+		% (100000 - _get_health(behind)))
+	check(_get_health(far_behind) == 100000,
+		"level 10 circular attack uses the 4m radius")
+	check(spin_second, "level 10 second attack is marked spinning")
+	check(100000 - _get_health(front) >= expected10 * 2,
+		"level 10 front target takes repeated hits")
+
+	# Four concurrent clones at level 10, oldest replacement on the fifth dash.
+	_setup(Rules.SPEC_SHADOW, 0, 10, {}, true, "")
+	_park()
+	var refs: Array = _shadow_array().duplicate()
+	var origins: Array[Vector3] = [
+		Vector3(-4.0, 0.0, -3.0), Vector3(-2.0, 0.0, -1.0), Vector3(0.0, 0.0, 1.0),
+		Vector3(2.0, 0.0, -1.0), Vector3(4.0, 0.0, -3.0),
+	]
+	var dirs: Array[Vector3] = [RIGHT, FWD, LEFT, RIGHT, FWD]
+	for i in 5:
+		game.ground = origins[i]
+		game.dash_cd = 0.0
+		game.aim = dirs[i]
+		game.evade(dirs[i])
+		var expected_active: int = mini(i + 1, 4)
+		check(_active_shadow_count() == expected_active,
+			"shadow dash %d yields %d concurrent clone(s)" % [i + 1, expected_active])
+		var frames: int = 0
+		while float(game.dash) > 0.0 and frames < 120:
+			_step(1)
+			frames += 1
+	arr = _shadow_array()
+	for i in 4:
+		check(is_same(arr[i], refs[i]), "shadow slot %d reuses its object" % i)
+	active = _active_shadow_slots()
+	check(active.size() == 4 and _battle_shadows_clean() == false,
+		"four shadows are active together at level 10")
+	var positions_ok: bool = true
+	for i in range(1, 5):
+		var found: bool = false
+		for slot in active:
+			if _flat_distance(_s_pos(arr[slot]), origins[i]) < 0.15:
+				found = true
+		if not found:
+			positions_ok = false
+	check(positions_ok, "four concurrent clones sit at the latest four dash origins")
+	var oldest_present: bool = false
+	for slot in active:
+		if _flat_distance(_s_pos(arr[slot]), origins[0]) < 0.15:
+			oldest_present = true
+	check(not oldest_present, "fifth dash replaces the oldest clone")
+	var newest_idx: int = _shadow_index_at(origins[4])
+	check(newest_idx >= 0, "newest clone occupies the fifth dash origin")
+	if newest_idx >= 0:
+		var newest: Variant = arr[newest_idx]
+		check(_s_dir(newest).dot(dirs[4]) > 0.99 and _s_attacks(newest) == 0
+			and _s_remaining(newest) > 11.5,
+			"replacement clone starts fresh with full life and direction")
+
+	game.reset()
+	check(_active_shadow_count() == 0 and _battle_shadows_clean()
+		and _shadow_fields_valid() and not _old_shadow_fields_present()
+		and _effect_count() == 0, "game reset clears all four shadow slots and effects")
+	check(_shadows_size_ok(), "shadow array keeps four reusable slots after reset")
+	game.ground = Vector3.ZERO
+	game.dash_cd = 0.0
+	game.aim = RIGHT
+	game.evade(RIGHT)
+	check(_active_shadow_count() == 1 and _shadow_index_at(Vector3.ZERO) >= 0,
+		"shadow dash works again after reset")
+
+
+func _effect_exists_at(kind: String, pos: Vector3, tolerance: float = 0.25) -> bool:
+	var effects: Array[Dictionary] = _effects()
+	for ev in effects:
+		if String(ev.get("kind", "")) != kind:
+			continue
+		var at: Vector3 = ev.get("at", Vector3.ZERO) as Vector3
+		if _flat_distance(at, pos) < tolerance:
+			return true
+	return false
+
+
+func _test_shadow_echo() -> void:
+	# One clone echoes after its own third hit, never earlier.
+	_shadow_dash(2, {Rules.SK_ECHO: 1})
+	var arr: Array = _shadow_array()
+	var active: Array[int] = _active_shadow_slots()
+	if active.is_empty():
+		check(false, "echo shadow spawns")
+		return
+	var sh: Variant = arr[active[0]]
+	var dash_frames: int = _finish_dash()
+	var slot: int = _grunt_slot()
+	var target_pos: Vector3 = RIGHT * 1.5
+	_set_variant_health(slot, Horde.VARIANT_GRUNT, 100000)
+	_pose(slot, target_pos)
+	var before: int = _get_health(slot)
+	var third_frame: int = -1
+	var echo_frame: int = -1
+	var early_echo: bool = false
+	var direct_at_third: int = 0
+	var total_frames: int = dash_frames
+	for _f in 230:
+		_pose(slot, target_pos)
+		_step(1)
+		total_frames += 1
+		var attacks_now: int = _s_attacks(sh)
+		if attacks_now >= 3 and third_frame < 0:
+			third_frame = total_frames
+			direct_at_third = before - _get_health(slot)
+		if _effect_count("echo") > 0 and echo_frame < 0:
+			echo_frame = total_frames
+			if attacks_now < 3:
+				early_echo = true
+			break
+	var clone_hit: int = roundi(float(BASE_DAMAGE[0]) * Rules.shadow_pct(2))
+	var direct_total: int = clone_hit * 3
+	check(third_frame >= 138 and third_frame <= 142,
+		"echo clone reaches its third hit on the 1s cadence (frame %d)" % third_frame)
+	check(not early_echo and echo_frame > third_frame,
+		"clone echo waits for that clone's own third hit")
+	check(echo_frame - third_frame >= 34 and echo_frame - third_frame <= 38,
+		"clone echo fires after about 0.6s")
+	check(direct_at_third == direct_total,
+		"clone third hit deals three shadow hits total (got %d)" % direct_at_third)
+	var expected_echo: int = roundi(float(clone_hit) * Rules.echo_pct(1))
+	var echo_delta: int = (before - _get_health(slot)) - direct_total
+	check(echo_delta == expected_echo,
+		"clone echo repeats 30%% of one clone hit (expected %d, got %d)" % [expected_echo, echo_delta])
+	check(_effect_exists_at("echo", target_pos), "clone echo emits a valid echo event at its target")
+	_pin_one(slot, target_pos, 10)
+	check(before - _get_health(slot) == direct_total + expected_echo, "clone echo hits once")
+
+	# Two clones keep independent third-hit counters and each echoes.
+	_setup(Rules.SPEC_SHADOW, 0, 4, {Rules.SK_ECHO: 1}, true, "")
+	_park()
+	var origin_a: Vector3 = Vector3.ZERO
+	var origin_b: Vector3 = Vector3(0.0, 0.0, -6.0)
+	game.ground = origin_a
+	game.dash_cd = 0.0
+	game.aim = RIGHT
+	game.evade(RIGHT)
+	_finish_dash()
+	arr = _shadow_array()
+	var idx1: int = _shadow_index_at(origin_a)
+	if idx1 < 0:
+		check(false, "first echo clone is active")
+		return
+	var sh1: Variant = arr[idx1]
+	var pair: Array[int] = _distinct_grunt_slots(2)
+	var target_a: int = pair[0]
+	var target_b: int = pair[1]
+	var pos_a: Vector3 = origin_a + RIGHT * 1.5
+	var pos_b: Vector3 = origin_b + FWD * 1.5
+	_set_variant_health(target_a, Horde.VARIANT_GRUNT, 100000)
+	_set_variant_health(target_b, Horde.VARIANT_GRUNT, 100000)
+	_pose(target_a, pos_a)
+	_pose(target_b, FAR)
+	_pin_one(target_a, pos_a, 60)
+	check(_s_attacks(sh1) >= 1, "first clone attacks before the second spawns")
+	game.ground = origin_b
+	game.dash_cd = 0.0
+	game.aim = FWD
+	game.evade(FWD)
+	var idx2: int = _shadow_index_at(origin_b)
+	check(_active_shadow_count() == 2 and idx2 >= 0 and idx2 != idx1,
+		"second shadow dash adds a concurrent clone")
+	if idx2 < 0:
+		return
+	var sh2: Variant = arr[idx2]
+	var seen_a: bool = false
+	var seen_b: bool = false
+	var frames: int = 0
+	while frames < 360 and not (seen_a and seen_b):
+		_pose(target_a, pos_a)
+		_pose(target_b, pos_b)
+		_step(1)
+		frames += 1
+		var effects: Array[Dictionary] = _effects()
+		for ev in effects:
+			if String(ev.get("kind", "")) != "echo":
+				continue
+			var at: Vector3 = ev.get("at", Vector3.ZERO) as Vector3
+			if _flat_distance(at, pos_a) < 0.25:
+				seen_a = true
+			if _flat_distance(at, pos_b) < 0.25:
+				seen_b = true
+	check(seen_a and seen_b, "each clone echoes on its own third hit")
+	var clone_hit4: int = roundi(float(BASE_DAMAGE[0]) * Rules.shadow_pct(4))
+	var echo4: int = roundi(float(clone_hit4) * Rules.echo_pct(1))
+	check(_s_attacks(sh1) >= 3 and _s_attacks(sh2) >= 3,
+		"both clones reach their own third attack")
+	var total_a: int = 100000 - _get_health(target_a)
+	var total_b: int = 100000 - _get_health(target_b)
+	check(total_a == _s_attacks(sh1) * clone_hit4 + echo4,
+		"first clone total matches its own hits plus one echo (expected %d, got %d)"
+		% [_s_attacks(sh1) * clone_hit4 + echo4, total_a])
+	check(total_b == _s_attacks(sh2) * clone_hit4 + echo4,
+		"second clone total matches its own hits plus one echo (expected %d, got %d)"
+		% [_s_attacks(sh2) * clone_hit4 + echo4, total_b])
 
 
 # ---------------------------------------------------------------------------
-# Eight skills.
+# Skills.
 
 func _test_skill_split() -> void:
 	_setup(2, 0, 2, {0: 1}, true, "")
@@ -1242,7 +2106,7 @@ func _test_skill_fire() -> void:
 		var fire_dir: Vector3 = fire_ev["dir"] as Vector3
 		var flat_end: Vector3 = Vector3(end.x - start.x, 0.0, end.z - start.z)
 		var flat_dir: Vector3 = Vector3(fire_dir.x, 0.0, fire_dir.z)
-		check(flat_dir.length() > 4.0 and flat_dir.dot(flat_end) > 0.0
+		check(flat_dir.length() > 2.5 and flat_dir.dot(flat_end) > 0.0
 			and absf(flat_dir.length() - flat_end.length()) < 0.15,
 			"fire dir is the full vector from dash start to current end")
 		check(_flat_distance(fire_ev["at"], start) < 0.05 and absf(float(fire_ev["radius"]) - 0.75) < 0.01,
@@ -1289,20 +2153,21 @@ func _test_skill_fire() -> void:
 	check(_effect_count("fire") == 0, "fire event expires")
 
 
-func _gravity_trial(with_skill: bool) -> Dictionary:
-	var ranks: Dictionary = {5: 1} if with_skill else {}
-	_setup(2, 1, 2, ranks, true, "")
+func _gravity_trial(with_skill: bool, spec: int = Rules.SPEC_RUSH, rank: int = 1,
+		center: Vector3 = Vector3(2.0, 0.0, 1.0)) -> Dictionary:
+	var ranks: Dictionary = {Rules.SK_GRAVITY: rank} if with_skill else {}
+	_setup(spec, 1, 2, ranks, true, "")
 	_park()
-	var far_slot: int = _grunt_slot()
-	var near_slot: int = (far_slot + 1) % _count()
-	if near_slot == far_slot:
-		near_slot = 1
+	var pair: Array[int] = _distinct_grunt_slots(2)
+	var far_slot: int = pair[0]
+	var near_slot: int = pair[1]
 	_set_variant_health(far_slot, Horde.VARIANT_GRUNT, 100000)
 	_set_variant_health(near_slot, Horde.VARIANT_GRUNT, 100000)
-	var start_pos: Vector3 = Vector3(3.5, 0.0, 0.0)
-	var near_pos: Vector3 = Vector3(1.2, 0.0, 0.0)
+	var start_pos: Vector3 = center + RIGHT * 3.7
+	var near_pos: Vector3 = center + RIGHT * 1.2
 	_pose(far_slot, start_pos)
 	_pose(near_slot, near_pos)
+	game.ground = center
 	game.aim = FWD
 	var before: int = _get_health(far_slot)
 	var before_near: int = _get_health(near_slot)
@@ -1314,43 +2179,99 @@ func _gravity_trial(with_skill: bool) -> Dictionary:
 	var pos: Vector3 = _positions()[far_slot]
 	var near: Vector3 = _positions()[near_slot]
 	var result: Dictionary = {
-		"distance": Vector2(pos.x, pos.z).length(),
+		"distance": _flat_distance(pos, center),
 		"damage": before - _get_health(far_slot),
 		"event": gravity_ev,
 		"alive": _is_alive(far_slot),
 		"near_damage": before_near - _get_health(near_slot),
-		"near_distance": Vector2(near.x, near.z).length(),
+		"near_distance": _flat_distance(near, center),
 		"near_alive": _is_alive(near_slot),
+		"center_error": _flat_distance(game.ground, center),
 	}
 	return result
 
 
+func _gravity_impulse_distance() -> float:
+	if not _earn_rush_impulse(2, {Rules.SK_GRAVITY: 1}):
+		check(false, "gravity impulse trial earns impulse")
+		return 0.0
+	var ranks: PackedInt32Array = lab.ranks.duplicate()
+	ranks[Rules.SK_GRAVITY] = 1
+	lab.ranks = ranks
+	game.ground = Vector3.ZERO
+	game._move_velocity = Vector3.ZERO
+	game._dash_carry = Vector3.ZERO
+	var center: Vector3 = Vector3.ZERO
+	_park()
+	var slot: int = _grunt_slot()
+	_set_variant_health(slot, Horde.VARIANT_GRUNT, 100000)
+	_pose(slot, center + RIGHT * 3.7)
+	game.aim = FWD
+	game.jump()
+	game.attack(false)
+	_step(1)
+	_step(11)
+	var pos: Vector3 = _positions()[slot]
+	return _flat_distance(pos, center)
+
+
 func _test_skill_gravity() -> void:
-	var control: Dictionary = _gravity_trial(false)
-	var pulled: Dictionary = _gravity_trial(true)
+	var center: Vector3 = Vector3(2.0, 0.0, 1.0)
+	var control: Dictionary = _gravity_trial(false, Rules.SPEC_RUSH, 1, center)
+	var pulled: Dictionary = _gravity_trial(true, Rules.SPEC_RUSH, 1, center)
 	var control_dist: float = float(control["distance"])
 	var pulled_dist: float = float(pulled["distance"])
-	check(control_dist > 6.0 and pulled_dist < control_dist - 1.5,
-		"gravity pull moves enemies closer than control (%.2f vs %.2f)" % [pulled_dist, control_dist])
+	var expected_pull_dist: float = 3.7 - 12.0 * 10.0 * STEP
+	check(control_dist > 2.0 and pulled_dist >= expected_pull_dist - 0.25
+		and pulled_dist <= expected_pull_dist + 0.25 and control_dist - pulled_dist > 1.5,
+		"gravity pull moves enemies closer than control (%.2f vs %.2f, expected ~%.2f)"
+		% [pulled_dist, control_dist, expected_pull_dist])
 	check(int(control["event"].size()) == 0, "gravity event only appears with the skill")
 	var ev: Dictionary = pulled["event"] as Dictionary
 	check(not ev.is_empty() and _effect_valid(ev)
-		and absf(float(ev["radius"]) - 4.0) < 0.01
-		and (ev["dir"] as Vector3).length() < 0.001,
-		"gravity emits a valid pull event at the slam")
-	check(int(control["damage"]) == T.SLAM_DAMAGE and bool(control["alive"]),
-		"plain slam deals full damage to the 3.5m enemy (got %d)" % int(control["damage"]))
+		and absf(float(ev["radius"]) - Rules.gravity_radius(1)) < 0.01
+		and (ev["dir"] as Vector3).length() < 0.001
+		and _flat_distance(ev["at"] as Vector3, center) < 0.05,
+		"gravity emits a valid pull event centered at the slam")
+	check(not ev.is_empty() and _flat_distance((ev["at"] as Vector3), center) < 0.05,
+		"gravity center tracks the moved hero position")
+	check(absf(Rules.gravity_radius(1) - 4.0) < 0.001 and absf(Rules.gravity_radius(2) - 4.5) < 0.001,
+		"gravity pull radius is unchanged by the slam rules")
+	check(float(pulled["center_error"]) < 0.2 and float(control["center_error"]) < 0.2,
+		"gravity slam stays centered on the hero ground position")
+	var expected_plain: int = roundi(float(BASE_DAMAGE[0]) * Rules.slam_mult(Rules.SPEC_RUSH, 2, false))
+	check(int(control["damage"]) == 0 and bool(control["alive"]),
+		"plain rush slam leaves the 3.7m enemy outside its 2.5m impact (got %d)" % int(control["damage"]))
 	check(int(pulled["damage"]) == 0 and bool(pulled["alive"]),
-		"gravity slam impact core leaves the 3.5m enemy undamaged (got %d)" % int(pulled["damage"]))
-	check(int(control["near_damage"]) == T.SLAM_DAMAGE and int(pulled["near_damage"]) == T.SLAM_DAMAGE
+		"gravity slam impact core leaves the 3.7m enemy undamaged (got %d)" % int(pulled["damage"]))
+	check(int(control["near_damage"]) == expected_plain and int(pulled["near_damage"]) == expected_plain
 		and bool(control["near_alive"]) and bool(pulled["near_alive"]),
 		"near target takes the same plain slam damage with and without gravity (got %d and %d)"
 		% [int(control["near_damage"]), int(pulled["near_damage"])])
 	check(float(pulled["near_distance"]) < 1.2 and float(control["near_distance"]) > 1.2,
-		"gravity slam impact core does not push the near target (%.2f vs %.2f)"
+		"gravity pull never pushes the near target (%.2f vs %.2f)"
 		% [float(pulled["near_distance"]), float(control["near_distance"])])
 	_step(35)
 	check(_effect_count("gravity") == 0, "gravity event expires")
+
+	# Non-rush gravity card slam: 2m impact, base damage, pull around the slamming hero.
+	var nonrush: Dictionary = _gravity_trial(true, Rules.SPEC_BLADE, 1, Vector3.ZERO)
+	var nonrush_ev: Dictionary = nonrush["event"] as Dictionary
+	check(not nonrush_ev.is_empty() and _effect_valid(nonrush_ev)
+		and absf(float(nonrush_ev["radius"]) - Rules.gravity_radius(1)) < 0.01,
+		"non-rush gravity slam emits the unchanged pull ring")
+	check(float(nonrush["distance"]) < 2.5,
+		"non-rush gravity pull drags the 3.7m enemy inward (%.2f)" % float(nonrush["distance"]))
+	check(int(nonrush["near_damage"]) == int(BASE_DAMAGE[0]) and int(nonrush["damage"]) == 0
+		and float(nonrush["near_distance"]) < 1.2,
+		"non-rush gravity slam damages only the 2m core without pushing")
+
+	# Rush impulse boosts the pull speed as before.
+	var pull_control: float = float(_gravity_trial(true, Rules.SPEC_RUSH, 1, Vector3.ZERO)["distance"])
+	var pull_impulse: float = _gravity_impulse_distance()
+	check(pull_impulse < pull_control - 0.15 and pull_impulse > 0.0,
+		"rush impulse boosts gravity pull (%.2f vs %.2f)" % [pull_impulse, pull_control])
+	check(not bool(lab.battle.impulse), "impulse was consumed by the gravity slam")
 
 
 func _test_skill_echo() -> void:
@@ -1396,7 +2317,7 @@ func _test_skill_echo() -> void:
 
 
 func _test_skill_delayed() -> void:
-	_setup(3, 1, 2, {7: 1}, true, "")
+	_setup(Rules.SPEC_BLADE, 1, 2, {Rules.SK_DELAYED: 1}, true, "")
 	_park()
 	var a: int = _grunt_slot()
 	var b: int = (a + 1) % _count()
@@ -1451,6 +2372,134 @@ func _test_skill_delayed() -> void:
 	check(_effect_count("delayed") == 0, "delayed cone event expires")
 
 
+func _test_shadow_delayed_exit() -> void:
+	var expected_delayed: int = roundi(float(BASE_DAMAGE[0]) * Rules.delayed_pct(1))
+	# Replacement: a new dash replaces the clone and emits a circular cut at its old post.
+	_setup(Rules.SPEC_SHADOW, 0, 2, {Rules.SK_DELAYED: 1}, true, "")
+	_park()
+	var origin_a: Vector3 = Vector3.ZERO
+	game.ground = origin_a
+	game.dash_cd = 0.0
+	game.aim = RIGHT
+	game.evade(RIGHT)
+	_step(90)
+	check(_active_shadow_count() == 1 and _effect_count("delayed") == 0,
+		"first dash delayed cone resolves before the replacement")
+	var pair: Array[int] = _distinct_grunt_slots(2)
+	var near_slot: int = pair[0]
+	var far_slot: int = pair[1]
+	var near_pos: Vector3 = origin_a + LEFT * 3.0
+	var far_pos: Vector3 = origin_a + LEFT * 3.8
+	_set_variant_health(near_slot, Horde.VARIANT_GRUNT, 100000)
+	_set_variant_health(far_slot, Horde.VARIANT_GRUNT, 100000)
+	_pose(near_slot, near_pos)
+	_pose(far_slot, far_pos)
+	var near_before: int = _get_health(near_slot)
+	var far_before: int = _get_health(far_slot)
+	var origin_b: Vector3 = Vector3(6.0, 0.0, 0.0)
+	game.ground = origin_b
+	game.dash_cd = 0.0
+	game.aim = RIGHT
+	game.evade(RIGHT)
+	check(_active_shadow_count() == 1 and _shadow_index_at(origin_b) >= 0
+		and _shadow_index_at(origin_a) < 0, "replacement removes the oldest clone")
+	var hit_seen: bool = _get_health(near_slot) != near_before
+	var event_seen: bool = _effect_exists_at("delayed", origin_a, 0.2)
+	var poll: int = 0
+	while poll < 100 and not (hit_seen and event_seen):
+		_pose(near_slot, near_pos)
+		_pose(far_slot, far_pos)
+		_step(1)
+		poll += 1
+		if _get_health(near_slot) != near_before:
+			hit_seen = true
+		if _effect_exists_at("delayed", origin_a, 0.2):
+			event_seen = true
+	check(hit_seen and event_seen, "replacement triggers a circular delayed cut at the old clone")
+	var near_delta: int = near_before - _get_health(near_slot)
+	var far_delta: int = far_before - _get_health(far_slot)
+	check(near_delta == expected_delayed,
+		"replacement circular delayed cut deals 80%% base (expected %d, got %d)"
+		% [expected_delayed, near_delta])
+	check(far_delta == 0, "replacement circular delayed cut misses beyond 3m (got %d)" % far_delta)
+	var ev: Dictionary = _find_delayed_at(origin_a)
+	check(not ev.is_empty() and _effect_valid(ev)
+		and absf(float(ev["radius"]) - Rules.DELAYED_RADIUS) < 0.01,
+		"replacement delayed cut event is a valid 3m circle at the old clone")
+
+	# Expiration: when the clone's life runs out, its exit also emits the circle.
+	_setup(Rules.SPEC_SHADOW, 0, 2, {Rules.SK_DELAYED: 1}, true, "")
+	_park()
+	origin_a = Vector3.ZERO
+	game.ground = origin_a
+	game.dash_cd = 0.0
+	game.aim = RIGHT
+	game.evade(RIGHT)
+	_step(90)
+	check(_active_shadow_count() == 1, "expiry test has an active clone")
+	pair = _distinct_grunt_slots(2)
+	near_slot = pair[0]
+	far_slot = pair[1]
+	near_pos = origin_a + LEFT * 3.0
+	far_pos = origin_a + LEFT * 3.8
+	_set_variant_health(near_slot, Horde.VARIANT_GRUNT, 100000)
+	_set_variant_health(far_slot, Horde.VARIANT_GRUNT, 100000)
+	_pose(near_slot, near_pos)
+	_pose(far_slot, far_pos)
+	near_before = _get_health(near_slot)
+	far_before = _get_health(far_slot)
+	var early_damage: bool = false
+	hit_seen = false
+	event_seen = false
+	var expire_frames: int = 0
+	while _active_shadow_count() > 0 and expire_frames < 420:
+		_pose(near_slot, near_pos)
+		_pose(far_slot, far_pos)
+		_step(1)
+		expire_frames += 1
+		if _active_shadow_count() > 0 and (_get_health(near_slot) != near_before
+				or _get_health(far_slot) != far_before):
+			early_damage = true
+		if _get_health(near_slot) != near_before:
+			hit_seen = true
+		if _effect_exists_at("delayed", origin_a, 0.2):
+			event_seen = true
+	check(not early_damage, "clone never reaches the 3m exit target before expiring")
+	check(_active_shadow_count() == 0, "shadow expires on its own for the exit cut")
+	poll = 0
+	while poll < 100 and not (hit_seen and event_seen):
+		_pose(near_slot, near_pos)
+		_pose(far_slot, far_pos)
+		_step(1)
+		poll += 1
+		if _get_health(near_slot) != near_before:
+			hit_seen = true
+		if _effect_exists_at("delayed", origin_a, 0.2):
+			event_seen = true
+	check(hit_seen and event_seen, "expiring clone triggers its circular delayed exit cut")
+	near_delta = near_before - _get_health(near_slot)
+	far_delta = far_before - _get_health(far_slot)
+	check(near_delta == expected_delayed,
+		"expiry circular delayed cut deals 80%% base (expected %d, got %d)"
+		% [expected_delayed, near_delta])
+	check(far_delta == 0, "expiry circular delayed cut misses beyond 3m (got %d)" % far_delta)
+	ev = _find_delayed_at(origin_a)
+	check(not ev.is_empty() and _effect_valid(ev)
+		and absf(float(ev["radius"]) - Rules.DELAYED_RADIUS) < 0.01,
+		"expiry delayed cut event is a valid 3m circle at the expired clone")
+
+
+func _find_delayed_at(pos: Vector3) -> Dictionary:
+	var effects: Array[Dictionary] = _effects()
+	for ev in effects:
+		if String(ev.get("kind", "")) != "delayed":
+			continue
+		var at: Vector3 = ev.get("at", Vector3.ZERO) as Vector3
+		if _flat_distance(at, pos) < 0.25:
+			return ev
+	return {}
+
+
 # ---------------------------------------------------------------------------
 # Reset wipes battle state and pending timers.
 
@@ -1474,7 +2523,7 @@ func _test_reset_clears_battle() -> void:
 		_step(1)
 		frames += 1
 	var battle_obj: Variant = lab.battle
-	check(float(battle_obj.shadow_time) > 0.0 and _effect_count("fire") > 0,
+	check(_active_shadow_count() > 0 and _effect_count("fire") > 0,
 		"reset test has active shadow, fire and pending timers")
 	# Third swing schedules echo and applies bleed while fire/shadow/delayed are hot.
 	var hero_pos: Vector3 = game.ground
@@ -1492,7 +2541,7 @@ func _test_reset_clears_battle() -> void:
 	_pose(target_slot, target_pos)
 	_attack()
 	check(int(game.combat.combo) == 2, "reset test third swing staged")
-	check(float(battle_obj.shadow_time) > 0.0 and _effect_count() > 0,
+	check(_active_shadow_count() > 0 and _effect_count() > 0,
 		"reset test has transient battle state before R")
 	var keep_spec: int = int(lab.spec)
 	var keep_ranks: PackedInt32Array = _ranks_copy()
@@ -1503,7 +2552,8 @@ func _test_reset_clears_battle() -> void:
 		and int(lab.level) == keep_level and int(lab.used()) == keep_used and String(lab.menu) == "",
 		"R reset keeps spec, ranks, level and combat menu")
 	check(int(battle_obj.focus) == -1 and int(battle_obj.stacks) == 0 and not bool(battle_obj.impulse)
-		and is_zero_approx(float(battle_obj.shadow_time)) and float(battle_obj.shadow_swing) < 0.0
+		and is_zero_approx(float(battle_obj.slam_cd)) and _battle_shadows_clean()
+		and _shadow_fields_valid() and not _old_shadow_fields_present()
 		and _effect_count() == 0, "R reset wipes all transient battle state and effects")
 	check(int(game.combat.serial) == 0 and int(game.combat.total) == 0 and int(game.horde.living) == 36
 		and _elite_slots().size() == 2, "R reset rebuilds clean arena and combat")
@@ -1530,7 +2580,8 @@ func _test_reset_clears_battle() -> void:
 	check(_effect_count("wave") > 0, "direct battle reset test has live wave effects")
 	battle_obj.reset()
 	check(int(battle_obj.focus) == -1 and int(battle_obj.stacks) == 0 and not bool(battle_obj.impulse)
-		and is_zero_approx(float(battle_obj.shadow_time)) and float(battle_obj.shadow_swing) < 0.0
+		and is_zero_approx(float(battle_obj.slam_cd)) and _battle_shadows_clean()
+		and _shadow_fields_valid() and not _old_shadow_fields_present()
 		and _effect_count() == 0, "battle.reset clears public state and effects")
 	_step(120)
 	check(_effect_count() == 0, "no wave events resume after battle.reset")

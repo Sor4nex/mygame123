@@ -1,10 +1,11 @@
 extends RefCounted
 
 const Horde := preload("res://scripts/horde.gd")
+const Rules := preload("res://scripts/dojo_rules.gd")
 
 const SPEC_COUNT := 4
-const SKILL_COUNT := 8
-const SKILL_OWNER := [0, 0, 1, 1, 2, 2, 3, 3]
+const SKILL_COUNT: int = Rules.SKILL_COUNT
+const SKILL_OWNER: Array[int] = Rules.SKILL_OWNER
 const SLOT_LIMIT := 5
 const WIDE_RANK := 1
 const DOJO_ELITE_HP := 1200
@@ -15,7 +16,12 @@ const CLOSE_ELITE := Vector3(-2.05, 0.0, -1.05)
 
 var spec: int = -1
 var level: int = 2
-var ranks: PackedInt32Array = PackedInt32Array([0, 0, 0, 0, 0, 0, 0, 0])
+var ranks: PackedInt32Array = PackedInt32Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]):
+	set(value):
+		var padded: PackedInt32Array = value
+		if padded.size() != SKILL_COUNT:
+			padded.resize(SKILL_COUNT)
+		ranks = padded
 var invincible: bool = true
 var menu: String = "spec"
 var offers: Array[int] = []
@@ -46,7 +52,9 @@ func roll_specs() -> void:
 func roll_skills() -> void:
 	offers.clear()
 	if spec < 0 or spec >= SPEC_COUNT:
-		var pool: Array[int] = [0, 1, 2, 3, 4, 5, 6, 7]
+		var pool: Array[int] = []
+		for skill in SKILL_COUNT:
+			pool.append(skill)
 		_shuffle(pool)
 		for i in 3:
 			offers.append(pool[i])
@@ -71,14 +79,18 @@ func take(id: int) -> bool:
 		return false
 	if ranks[id] <= 0 and used() >= SLOT_LIMIT:
 		return false
-	ranks[id] += 1
+	var updated: PackedInt32Array = ranks
+	updated[id] += 1
+	ranks = updated
 	level += 1
 	roll_skills()
 	return true
 
 
 func clear_skills() -> void:
-	ranks.fill(0)
+	var cleared: PackedInt32Array = ranks
+	cleared.fill(0)
+	ranks = cleared
 	level = 2
 
 
@@ -118,6 +130,9 @@ func on_dash(g) -> void:
 
 func _configure_horde(h, stage: int) -> void:
 	h.elite_hp_override = DOJO_ELITE_HP
+	h.dojo_contacts = true
+	h.slow_centers = PackedVector3Array()
+	h.slow_fraction = 0.0
 	var count: int = int(h.positions.size())
 	var required: int = STAGE_ELITES[stage]
 	var elite_slots: Array[int] = []
@@ -161,35 +176,64 @@ func _next_omitted_school() -> int:
 
 
 func _roll_open_skills() -> void:
-	var candidates: Array[PackedInt32Array] = []
-	var upgrades: Array[PackedInt32Array] = []
-	for own_slot in 2:
-		var own_skill: int = spec * 2 + own_slot
-		for first_school in SPEC_COUNT:
-			if first_school == spec:
-				continue
-			for second_school in range(first_school + 1, SPEC_COUNT):
-				if second_school == spec:
-					continue
-				for first_slot in 2:
-					var first_skill: int = first_school * 2 + first_slot
-					for second_slot in 2:
-						var second_skill: int = second_school * 2 + second_slot
-						var triple: PackedInt32Array = PackedInt32Array([own_skill, first_skill, second_skill])
-						candidates.append(triple)
-						if ranks[own_skill] > 0 or ranks[first_skill] > 0 or ranks[second_skill] > 0:
-							upgrades.append(triple)
-	var pool: Array[PackedInt32Array] = candidates
-	if not upgrades.is_empty():
-		pool = upgrades
-	var pick_index: int = _rng.randi_range(0, pool.size() - 1)
-	var picked: PackedInt32Array = pool[pick_index]
-	var chosen: Array[int] = []
-	for skill in picked:
-		chosen.append(int(skill))
-	_shuffle(chosen)
-	for skill in chosen:
-		offers.append(skill)
+	var learned: int = -1
+	var learned_count: int = 0
+	for skill in SKILL_COUNT:
+		if ranks[skill] > 0:
+			learned_count += 1
+			if _rng.randi_range(0, learned_count - 1) == 0:
+				learned = skill
+	var own_skill: int = -1
+	var foreign_a: int = -1
+	var foreign_b: int = -1
+	if learned >= 0:
+		var learned_owner: int = int(SKILL_OWNER[learned])
+		if learned_owner == spec:
+			own_skill = learned
+			var schools: Array[int] = []
+			for school in SPEC_COUNT:
+				if school != spec:
+					schools.append(school)
+			_shuffle(schools)
+			foreign_a = _pick_school_skill(schools[0])
+			foreign_b = _pick_school_skill(schools[1])
+		else:
+			foreign_a = learned
+			var others: Array[int] = []
+			for school in SPEC_COUNT:
+				if school != spec and school != learned_owner:
+					others.append(school)
+			foreign_b = _pick_school_skill(others[_rng.randi_range(0, others.size() - 1)])
+			own_skill = _pick_school_skill(spec)
+	else:
+		own_skill = _pick_school_skill(spec)
+		var schools: Array[int] = []
+		for school in SPEC_COUNT:
+			if school != spec:
+				schools.append(school)
+		_shuffle(schools)
+		foreign_a = _pick_school_skill(schools[0])
+		foreign_b = _pick_school_skill(schools[1])
+	offers.append(own_skill)
+	offers.append(foreign_a)
+	offers.append(foreign_b)
+	_shuffle(offers)
+
+
+func _pick_school_skill(school: int) -> int:
+	var total: int = 0
+	for skill in SKILL_COUNT:
+		if int(SKILL_OWNER[skill]) == school:
+			total += 1
+	if total <= 0:
+		return -1
+	var pick: int = _rng.randi_range(0, total - 1)
+	for skill in SKILL_COUNT:
+		if int(SKILL_OWNER[skill]) == school:
+			if pick == 0:
+				return skill
+			pick -= 1
+	return -1
 
 
 func _roll_full_skills() -> void:

@@ -188,13 +188,13 @@ func swing_phase(swing: float) -> float:
 	var start := float(maxi(Motion.FIRST[move] - 4, 0)) / Motion.STEPS
 	return lerpf(start, 1.0, clampf(swing, 0.0, 1.0))
 
-func _katana_pose(dt: float, moving: bool, airborne: bool, swing: float, slam: bool, spin: float, dashing: bool, stride: Vector3) -> void:
+func _katana_pose(dt: float, moving: bool, airborne: bool, swing: float, slam: bool, spin: float, dashing: bool, stride: Vector3, dash_time: float) -> void:
 	if not _overrides.is_empty():
 		for j in _bones.size():
 			_skeleton.set_bone_pose(_bones[j],_overrides[j])
 		_overrides.clear()
 	_knight.transform = _base_model
-	ranger.pose(dt,moving,airborne,-1,slam,-1,dashing,stride,combo,0.0)
+	ranger.pose(dt,moving,airborne,-1,slam,-1,dashing,stride,combo,0.0,dash_time)
 	for id in _bones:
 		_overrides.append(_skeleton.get_bone_pose(id))
 	for id in _fingers:
@@ -206,7 +206,7 @@ func _katana_pose(dt: float, moving: bool, airborne: bool, swing: float, slam: b
 		_apply_move(Motion.SPIN if spin >= 0 else style * 3 + combo, spin if spin >= 0 else swing_phase(swing))
 		if dashing and not stride.is_zero_approx():
 			# Keep the surge readable on top of the baked attack pose (visuals only).
-			ranger._lean_dash(stride.normalized(), true, clampf(ranger._dash / T.DASH_TIME, 0.0, 1.0))
+			ranger._lean_dash(stride.normalized(), true, clampf(ranger._dash / maxf(0.001, dash_time), 0.0, 1.0))
 			ranger.cloth.set_shader_parameter("wind", ranger._flow)
 	elif not (moving or airborne or dashing or ranger._land>0):
 		_apply_move(0,0)
@@ -274,7 +274,7 @@ func _loop(clip: String, dt: float, speed: float) -> void:
 	_player.advance(dt * speed)
 
 func pose(dt: float, moving: bool, airborne: bool, swing: float, empowered: bool, slam: bool,
-		spin := -1.0, dashing := false, stride := Vector3.ZERO) -> void:
+		spin := -1.0, dashing := false, stride := Vector3.ZERO, dash_time: float = T.DASH_TIME) -> void:
 	if not _player:
 		return
 	if dt == 0:
@@ -290,9 +290,9 @@ func pose(dt: float, moving: bool, airborne: bool, swing: float, empowered: bool
 	_was_swinging = swing >= 0 and not slam
 	_knight.rotation = Vector3(0, PI, 0)
 	if ranger and _katana:
-		_katana_pose(dt,moving,airborne,swing,slam,spin,dashing,stride)
+		_katana_pose(dt,moving,airborne,swing,slam,spin,dashing,stride,dash_time)
 	elif ranger:
-		ranger.pose(dt,moving,airborne,swing,slam,spin,dashing,stride,combo,_recovery)
+		ranger.pose(dt,moving,airborne,swing,slam,spin,dashing,stride,combo,_recovery,dash_time)
 	elif spin >= 0.0:
 		_knight.rotation.y -= TAU * spin
 		_sample(SLICE, 0.23)
@@ -303,7 +303,7 @@ func pose(dt: float, moving: bool, airborne: bool, swing: float, empowered: bool
 	elif airborne:
 		_loop("Jump_Idle", dt, 1.25)
 	elif dashing:
-		_loop("Running_A", dt, 1.5)
+		_loop("Running_A", dt, 1.5 * T.DASH_TIME / maxf(0.001, dash_time))
 		_knight.rotation.x = -0.28
 	elif _recovery > 0.0:
 		_sample(CLIPS[combo], lerpf([0.94, 0.0, 0.98][combo], [0.38, 0.30, 0.58][combo], _recovery / 0.095))

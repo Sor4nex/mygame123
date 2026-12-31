@@ -958,26 +958,28 @@ func glint(pos: Vector3) -> void:
 	p.delay = 0.0
 
 
-func dash(pos: Vector3, dir: Vector3, distance: float) -> void:
+func dash(pos: Vector3, dir: Vector3, distance: float, duration: float = T.DASH_TIME) -> void:
 	if distance <= 0.0:
 		return
 	var origin := to_local(pos)
 	var forward := _flat_direction(dir)
 	var right := forward.cross(Vector3.UP)
 	var yaw := atan2(-forward.x, -forward.z)
+	var safe_duration: float = maxf(0.001, duration)
+	var speed_scale: float = T.DASH_TIME / safe_duration
 	for i in range(5):
 		var lateral := float(i - 2) * 0.18
 		var height := 0.18 + (1.0 - absf(float(i - 2)) * 0.34) * 0.75
 		var start := origin + right * lateral + Vector3.UP * height - forward * 0.30
 		var tint := GOLD if i == 2 else TURQUOISE
 		var strength := 0.76 if i == 2 else 0.61
-		_add_pulse(_ribbons, start, 0.08, distance + 0.30, T.DASH_TIME, tint,
+		_add_pulse(_ribbons, start, 0.08, distance + 0.30, safe_duration, tint,
 			yaw, strength, 0.0, 0.9 / distance)
 	for i in range(14):
 		var offset := forward * (distance * 0.78 * randf()) + right * randf_range(-0.49, 0.49)
 		var at := origin + offset + Vector3.UP * randf_range(0.15, 0.78)
-		_add_particle(_sparks, at, -forward * randf_range(3.0, 7.0) + Vector3.UP,
-			ICE, randf_range(0.11, 0.21), randf_range(0.017, 0.030))
+		_add_particle(_sparks, at, (-forward * randf_range(3.0, 7.0) + Vector3.UP) * speed_scale,
+			ICE, randf_range(0.11, 0.21) / speed_scale, randf_range(0.017, 0.030))
 
 
 func jump(pos: Vector3) -> void:

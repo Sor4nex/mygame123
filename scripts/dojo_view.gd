@@ -1,12 +1,16 @@
 extends Node3D
 
-# Transparent violet afterimage for the dojo "shadow" school. A second
-# hero_view instance is reused for the whole dojo session; it is only posed
-# while battle.shadow_time is alive. Material overrides are local to this copy,
-# so the real hero and the shared GLB assets are never modified.
+# Transparent violet afterimages for the dojo "shadow" school. Four HeroView
+# instances are pooled once for the whole dojo session and reused for every
+# active clone in battle.shadows. Each clone owns a separate ShaderMaterial so
+# its fade is independent, and material overrides stay local to these copies.
 
 const HeroView := preload("res://scripts/hero_view.gd")
 const Land := preload("res://scripts/terrain.gd")
+const Rules := preload("res://scripts/dojo_rules.gd")
+const Battle := preload("res://scripts/dojo_battle.gd")
+
+const SHADOW_COUNT := Rules.SHADOW_SLOTS
 
 const GHOST_SHADER := """
 shader_type spatial;
@@ -25,10 +29,10 @@ void fragment() {
 """
 
 var _game: Node3D = null
-var _hero: HeroView = null
-var _ghost: ShaderMaterial = null
+var _heroes: Array[HeroView] = []
+var _ghosts: Array[ShaderMaterial] = []
+var _active: PackedByteArray = PackedByteArray()
 var _hero_ready: bool = false
-var _was_active: bool = false
 
 
 func _ready() -> void:
@@ -42,101 +46,128 @@ func bind(game: Node3D) -> void:
 	if _game == game and _hero_ready:
 		return
 	_game = game
-	_ensure_hero()
+	_ensure_heroes()
 
 
-func _ensure_hero() -> void:
+func _ensure_heroes() -> void:
 	if _hero_ready:
 		return
 	_hero_ready = true
-	_ghost = ShaderMaterial.new()
+	_active.resize(SHADOW_COUNT)
 	var shader := Shader.new()
 	shader.code = GHOST_SHADER
-	_ghost.shader = shader
-	_ghost.render_priority = 2
-	_hero = HeroView.new()
-	_hero.name = "ShadowHero"
-	add_child(_hero)
-	_hero.setup()
-	_apply_override(_hero)
+	for i in SHADOW_COUNT:
+		var ghost := ShaderMaterial.new()
+		ghost.shader = shader
+		ghost.render_priority = 2
+		ghost.set_shader_parameter("strength", 0.0)
+		var hero := HeroView.new()
+		hero.name = "ShadowHero%d" % (i + 1)
+		add_child(hero)
+		hero.setup()
+		_apply_override(hero, ghost)
+		hero.visible = false
+		_ghosts.append(ghost)
+		_heroes.append(hero)
 	visible = false
 
 
-func _apply_override(node: Node) -> void:
+func _apply_override(node: Node, material: ShaderMaterial) -> void:
 	if node is MeshInstance3D:
 		var mesh: MeshInstance3D = node as MeshInstance3D
-		mesh.material_override = _ghost
+		mesh.material_override = material
 		mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	for child in node.get_children():
-		_apply_override(child)
+		_apply_override(child, material)
 
 
 func _process(delta: float) -> void:
 	if _game == null or not is_instance_valid(_game):
-		_deactivate()
+		_deactivate_all()
 		return
-	if _hero == null or not _hero_ready:
-		_ensure_hero()
+	if not _hero_ready:
+		_ensure_heroes()
 	if not ("lab" in _game):
-		_deactivate()
+		_deactivate_all()
 		return
 	var lab: Variant = _game.get("lab")
 	if lab == null:
-		_deactivate()
+		_deactivate_all()
 		return
 	var menu: String = String(lab.menu)
 	if menu != "":
-		_deactivate()
+		_deactivate_all()
 		return
 	var battle: Variant = lab.battle
-	if battle == null:
-		_deactivate()
+	if battle == null or not ("shadows" in battle):
+		_deactivate_all()
 		return
 	if bool(_game.get("suspended")):
 		return
-	var remaining: float = float(battle.shadow_time)
-	if remaining <= 0.0:
-		_deactivate()
-		return
-	var shadow_pos: Vector3 = battle.shadow_pos
-	var shadow_dir: Vector3 = battle.shadow_dir
-	var flat_dir := Vector3(shadow_dir.x, 0.0, shadow_dir.z)
-	if flat_dir.length_squared() < 0.0001:
-		flat_dir = Vector3.FORWARD
-	flat_dir = flat_dir.normalized()
-	global_position = Land.surface(shadow_pos) + Vector3.UP * 0.02
-	rotation = Vector3(0.0, atan2(-flat_dir.x, -flat_dir.z), 0.0)
-	var swing: float = float(battle.shadow_swing)
-	var combo: int = clampi(int(battle.shadow_combo), 0, 2)
-	_hero.style = 0
-	_hero.combo = combo
-	_hero.reach_scale = 1.0
-	_hero.dojo_radius = 0.0
-	var effects: Array = battle.effects
-	for index in range(effects.size() - 1, -1, -1):
-		var raw: Variant = effects[index]
-		if not (raw is Dictionary):
-			continue
-		var event: Dictionary = raw
-		if String(event.get("kind", "")) != "shadow":
-			continue
-		var event_at: Vector3 = event.get("at", Vector3.ZERO)
-		var dx: float = event_at.x - shadow_pos.x
-		var dz: float = event_at.z - shadow_pos.z
-		if dx * dx + dz * dz < 0.36:
-			_hero.dojo_radius = float(event.get("radius", 0.0))
-		break
+	var shadows: Array = battle.shadows
+	var level: int = int(lab.level)
+	var radius: float = Rules.shadow_radius(level)
 	var dt: float = clampf(delta, 0.0, 0.05)
-	_hero.pose(dt, false, false, swing, false, false, -1.0, false, Vector3.ZERO)
-	var strength: float = clampf(remaining / 0.35, 0.0, 1.0) * 0.64
-	_ghost.set_shader_parameter("strength", strength)
-	visible = true
-	_was_active = true
+	var any_active: bool = false
+	for i in SHADOW_COUNT:
+		var remaining: float = 0.0
+		var pos: Vector3 = Vector3.ZERO
+		var raw_dir: Vector3 = Vector3.FORWARD
+		var swing: float = -1.0
+		var combo: int = 0
+		var spinning: bool = false
+		if i < shadows.size():
+			var slot: Battle.ShadowSlot = shadows[i]
+			remaining = slot.remaining
+			pos = slot.pos
+			raw_dir = slot.dir
+			swing = slot.swing
+			combo = clampi(slot.combo, 0, 2)
+			spinning = slot.spinning
+		if remaining > 0.0:
+			var flat_dir: Vector3 = Vector3(raw_dir.x, 0.0, raw_dir.z)
+			if flat_dir.length_squared() < 0.0001:
+				flat_dir = Vector3.FORWARD
+			flat_dir = flat_dir.normalized()
+			var hero: HeroView = _heroes[i]
+			hero.global_position = Land.surface(pos) + Vector3.UP * 0.02
+			hero.rotation = Vector3(0.0, atan2(-flat_dir.x, -flat_dir.z), 0.0)
+			hero.style = 0
+			hero.combo = combo
+			hero.reach_scale = 1.0
+			hero.dojo_radius = radius
+			if spinning:
+				var spin_phase: float = clampf(swing, 0.0, 1.0)
+				hero.pose(dt, false, false, -1.0, false, false, spin_phase, false, Vector3.ZERO)
+			else:
+				hero.pose(dt, false, false, swing, false, false, -1.0, false, Vector3.ZERO)
+			var strength: float = clampf(remaining / 0.35, 0.0, 1.0) * 0.64
+			var ghost: ShaderMaterial = _ghosts[i]
+			ghost.set_shader_parameter("strength", strength)
+			if not hero.visible:
+				hero.visible = true
+			_active[i] = 1
+			any_active = true
+		elif _active[i] != 0:
+			_active[i] = 0
+			var idle_hero: HeroView = _heroes[i]
+			idle_hero.pose(0.0, false, false, -1.0, false, false)
+			idle_hero.visible = false
+			var idle_ghost: ShaderMaterial = _ghosts[i]
+			idle_ghost.set_shader_parameter("strength", 0.0)
+	if visible != any_active:
+		visible = any_active
 
 
-func _deactivate() -> void:
-	if _was_active and _hero != null and _hero_ready:
-		_hero.pose(0.0, false, false, -1.0, false, false)
-	_was_active = false
+func _deactivate_all() -> void:
+	for i in SHADOW_COUNT:
+		if _active[i] == 0:
+			continue
+		_active[i] = 0
+		var hero: HeroView = _heroes[i]
+		hero.pose(0.0, false, false, -1.0, false, false)
+		hero.visible = false
+		var ghost: ShaderMaterial = _ghosts[i]
+		ghost.set_shader_parameter("strength", 0.0)
 	if visible:
 		visible = false

@@ -31,6 +31,7 @@ const SLAM_RADIUS := 2.7
 const SLAM_RANGE := 2.6
 const SLAM_COOLDOWN := 3.4
 const SLAM_DAMAGE := 42
+const DOJO_CONTACT_WINDUP := 0.25
 
 var positions := PackedVector3Array()
 var alive := PackedByteArray()
@@ -47,6 +48,10 @@ var respawn_inner := 0.91
 var respawn_outer := 0.99
 var _armor_interval := 4
 var _respawns_enabled := true
+var dojo_contacts := false
+var slow_centers := PackedVector3Array()
+var slow_radius := 0.0
+var slow_fraction := 0.0
 
 var _next_positions := PackedVector3Array()
 var _velocities := PackedVector3Array()
@@ -57,10 +62,12 @@ var _respawn := PackedFloat32Array()
 var _recoil := PackedVector3Array()
 var _push := PackedFloat32Array()
 var _stun := PackedFloat32Array()
+var _force_only := PackedByteArray()
 var _slam_timer := PackedFloat32Array()
 var _slam_lock := PackedVector3Array()
 var _slam_cd := PackedFloat32Array()
 var _slam_hit := PackedByteArray()
+var _contact_timer := PackedFloat32Array()
 var _cell_heads := PackedInt32Array()
 var _cell_links := PackedInt32Array()
 var _grid_side := 0
@@ -79,6 +86,10 @@ func setup(count: int, arena_radius: float, speed: float, fixed_seed: int = 0, a
 	_speed = speed
 	_armor_interval = maxi(1, armor_interval)
 	_respawns_enabled = true
+	dojo_contacts = false
+	slow_centers = PackedVector3Array()
+	slow_radius = 0.0
+	slow_fraction = 0.0
 	show()
 	_living_reset(count)
 	_grid_side = ceili(_arena_radius * 2.0 / CELL_SIZE) + 1
@@ -136,6 +147,8 @@ func _living_reset(count: int) -> void:
 	_push.resize(count)
 	_stun.resize(count)
 	_stun.fill(0.0)
+	_force_only.resize(count)
+	_force_only.fill(0)
 	_slam_timer.resize(count)
 	_slam_timer.fill(0.0)
 	_slam_lock.resize(count)
@@ -144,6 +157,8 @@ func _living_reset(count: int) -> void:
 	_slam_cd.fill(0.0)
 	_slam_hit.resize(count)
 	_slam_hit.fill(0)
+	_contact_timer.resize(count)
+	_contact_timer.fill(-1.0)
 	_cell_links.resize(count)
 	_contact_wait = 0.0
 	_second_contact_wait = 0.0
@@ -188,15 +203,32 @@ func step(delta: float, first: Vector3, vulnerable: bool, second := Vector3.INF,
 		var slamming := false
 		if variant[i] == VARIANT_ELITE:
 			slamming = _elite_slam(i, delta, hero, distance, same_level)
-		var immobile := staggered or slamming
+		var dojo_winding := false
+		if dojo_contacts:
+			if _contact_timer[i] >= 0.0:
+				if staggered or slamming or not first_active or not _touches(position_i, first):
+					_contact_timer[i] = -1.0
+				else:
+					dojo_winding = true
+			elif not staggered and not slamming and first_active and _contact_wait <= DOJO_CONTACT_WINDUP and _touches(position_i, first):
+				_contact_timer[i] = 0.0
+				dojo_winding = true
+		var immobile := staggered or slamming or dojo_winding
 		var movement: Vector3
-		if staggered and not slamming:
+		if staggered and (not slamming or _force_only[i] != 0):
 			var start := _stun[i] / HIT_STUN
 			_stun[i] = maxf(0.0, _stun[i] - delta)
 			var finish := _stun[i] / HIT_STUN
 			movement = _recoil[i] * _push[i] * (start * start - finish * finish)
+			if _stun[i] <= 0.0:
+				_force_only[i] = 0
 		elif slamming:
 			_stun[i] = maxf(0.0, _stun[i] - delta)
+			if _stun[i] <= 0.0:
+				_force_only[i] = 0
+			_velocities[i] = _velocities[i].lerp(Vector3.ZERO, move_weight)
+			movement = Vector3.ZERO
+		elif dojo_winding:
 			_velocities[i] = _velocities[i].lerp(Vector3.ZERO, move_weight)
 			movement = Vector3.ZERO
 		else:
@@ -207,7 +239,17 @@ func step(delta: float, first: Vector3, vulnerable: bool, second := Vector3.INF,
 				VARIANT_ARMORED: pace *= 0.86
 				VARIANT_RUNNER: pace *= 1.45
 				VARIANT_ELITE: pace *= 0.70
-			var intended := steering * (_speed * pace)
+			var speed_scale: float = 1.0
+			if slow_radius > 0.0 and slow_fraction > 0.0 and not slow_centers.is_empty():
+				var slow_r2: float = slow_radius * slow_radius
+				for c in slow_centers.size():
+					var center: Vector3 = slow_centers[c]
+					var dx: float = position_i.x - center.x
+					var dz: float = position_i.z - center.z
+					if dx * dx + dz * dz <= slow_r2:
+						speed_scale = 1.0 - clampf(slow_fraction, 0.0, 1.0)
+						break
+			var intended := steering * (_speed * pace * speed_scale)
 			var previous := _velocities[i]
 			_velocities[i] = previous.lerp(intended, move_weight)
 			# Integrate the same exponential transition regardless of physics step length.
@@ -234,7 +276,21 @@ func step(delta: float, first: Vector3, vulnerable: bool, second := Vector3.INF,
 		_next_positions[i] = next
 		if not immobile and distance > 0.15:
 			_headings[i] = lerp_angle(_headings[i], atan2(chase.x, chase.z), turn_weight)
-		if not immobile:
+		if dojo_contacts:
+			if not staggered and not slamming:
+				if not first_active or not _touches(next, first):
+					_contact_timer[i] = -1.0
+				elif _contact_timer[i] >= 0.0:
+					var windup: float = minf(_contact_timer[i] + delta, DOJO_CONTACT_WINDUP)
+					_contact_timer[i] = windup
+					if windup >= DOJO_CONTACT_WINDUP - 0.000001:
+						_contact_timer[i] = -1.0
+						if vulnerable and _contact_wait <= 0.0:
+							_contact_wait = CONTACT_COOLDOWN
+							damage = 7
+			else:
+				_contact_timer[i] = -1.0
+		elif not immobile:
 			if first_active and vulnerable and _contact_wait <= 0.0 and _touches(next, first):
 				damage = 7
 				_contact_wait = CONTACT_COOLDOWN
@@ -268,12 +324,41 @@ func _elite_slam(i: int, delta: float, hero: Vector3, distance: float, same_leve
 		_slam_timer[i] = delta
 		_slam_lock[i] = Vector3(hero.x, 0.0, hero.z)
 		_slam_cd[i] = SLAM_COOLDOWN
+		if i < _contact_timer.size():
+			_contact_timer[i] = -1.0
 		return true
 	return false
 
 
 func _touches(p: Vector3, hero: Vector3) -> bool:
 	return p.distance_squared_to(hero) <= CONTACT_RADIUS * CONTACT_RADIUS and absf(Land.elevation(p) - Land.elevation(hero)) < CONTACT_HEIGHT
+
+
+func contact_progress(i: int) -> float:
+	if i < 0 or i >= _contact_timer.size():
+		return 0.0
+	var timer: float = _contact_timer[i]
+	if timer < 0.0:
+		return 0.0
+	return clampf(timer / DOJO_CONTACT_WINDUP, 0.0, 1.0)
+
+
+func knockback(i: int, direction: Vector3, distance: float) -> void:
+	if i < 0 or i >= alive.size() or alive[i] == 0 or distance <= 0.0:
+		return
+	_apply_recoil(i, direction, distance, true)
+
+
+func _apply_recoil(i: int, direction: Vector3, distance: float, force_only: bool = false) -> void:
+	_recoil[i] = _hit_direction(i, direction)
+	_velocities[i] = Vector3.ZERO
+	_headings[i] = atan2(-_recoil[i].x, -_recoil[i].z)
+	_push[i] = maxf(0.0, distance) * _push_scale(i)
+	_stun[i] = HIT_STUN
+	_force_only[i] = 1 if force_only else 0
+	if i < _contact_timer.size():
+		_contact_timer[i] = -1.0
+
 
 func hit(i: int, direction: Vector3, damage: int, push: float) -> bool:
 	if i < 0 or i >= alive.size() or alive[i] == 0 or damage <= 0:
@@ -282,11 +367,7 @@ func hit(i: int, direction: Vector3, damage: int, push: float) -> bool:
 	if health[i] == 0:
 		kill(i, direction)
 		return true
-	_recoil[i] = _hit_direction(i, direction)
-	_velocities[i] = Vector3.ZERO
-	_headings[i] = atan2(-_recoil[i].x, -_recoil[i].z)
-	_push[i] = maxf(0.0, push) * _push_scale(i)
-	_stun[i] = HIT_STUN
+	_apply_recoil(i, direction, push, false)
 	return false
 
 
@@ -298,9 +379,12 @@ func kill(i: int, direction: Vector3) -> void:
 	living -= 1
 	_respawn[i] = respawn_time * (1.0 - respawn_jitter * _rng.randf())
 	_stun[i] = 0.0
+	_force_only[i] = 0
 	_slam_timer[i] = 0.0
 	_slam_cd[i] = 0.0
 	_slam_lock[i] = Vector3.ZERO
+	if i < _contact_timer.size():
+		_contact_timer[i] = -1.0
 	_recoil[i] = _hit_direction(i, direction)
 	_headings[i] = atan2(-_recoil[i].x, -_recoil[i].z)
 
@@ -379,6 +463,9 @@ func set_variant(i: int, v: int) -> void:
 	_slam_cd[i] = 0.0
 	_slam_lock[i] = Vector3.ZERO
 	_slam_hit[i] = 0
+	_force_only[i] = 0
+	if i < _contact_timer.size():
+		_contact_timer[i] = -1.0
 
 
 func _push_scale(i: int) -> float:
@@ -398,6 +485,8 @@ func clear_arena() -> void:
 	health.fill(0)
 	_respawn.fill(0.0)
 	_stun.fill(0.0)
+	_force_only.fill(0)
+	_contact_timer.fill(-1.0)
 	hide()
 
 func rest(dt: float) -> void:
@@ -499,6 +588,9 @@ func _tick_respawns(delta: float) -> void:
 		_slam_timer[i] = 0.0
 		_slam_cd[i] = 0.0
 		_slam_lock[i] = Vector3.ZERO
+		_force_only[i] = 0
+		if i < _contact_timer.size():
+			_contact_timer[i] = -1.0
 		alive[i] = 1
 		living += 1
 

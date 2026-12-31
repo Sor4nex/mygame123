@@ -68,7 +68,8 @@ func _loop(clip: String, dt: float, speed: float) -> void:
 	player.advance(dt * speed)
 
 func pose(dt: float, moving: bool, airborne: bool, swing: float, slam: bool,
-		spin: float, dashing: bool, stride: Vector3, combo: int, recovery: float) -> void:
+		spin: float, dashing: bool, stride: Vector3, combo: int, recovery: float,
+		dash_time: float = T.DASH_TIME) -> void:
 	# Some clips have no spine track. Undo the previous procedural turn before
 	# sampling so it cannot accumulate or carry over into idle and attacks.
 	if _bent:
@@ -108,7 +109,7 @@ func pose(dt: float, moving: bool, airborne: bool, swing: float, slam: bool,
 		if player.current_animation != "Sword_Dash":
 			player.play("Sword_Dash", 0.06)
 			player.advance(0.0)
-		player.seek(player.current_animation_length * dash_clip_phase(_dash, T.DASH_TIME), true)
+		player.seek(player.current_animation_length * dash_clip_phase(_dash, maxf(0.001, dash_time)), true)
 	elif recovery > 0.0:
 		_sample(CUTS[combo], END[combo] + (1.0 - recovery / 0.095) * 0.045)
 	elif _land > 0.0 and not moving:
@@ -137,7 +138,7 @@ func pose(dt: float, moving: bool, airborne: bool, swing: float, slam: bool,
 		chest.basis = Basis(Vector3.UP, _lean * 0.20) * chest.basis
 		rig.set_bone_global_pose(_spine, chest)
 	if dashing and not stride.is_zero_approx():
-		_lean_dash(stride.normalized(), swing >= 0.0, clampf(_dash / T.DASH_TIME, 0.0, 1.0))
+		_lean_dash(stride.normalized(), swing >= 0.0, clampf(_dash / maxf(0.001, dash_time), 0.0, 1.0))
 	# Root motion belongs to the game. Match the boots to the floor without
 	# cancelling the airborne part of the running cycle.
 	var sole := INF

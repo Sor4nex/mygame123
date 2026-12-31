@@ -7,27 +7,27 @@ extends RefCounted
 const Rules := preload("res://scripts/dojo_rules.gd")
 
 const SPEC_COUNT: int = 4
-const SKILL_COUNT: int = 8
+const SKILL_COUNT: int = Rules.SKILL_COUNT
 const MAX_SLOTS: int = 5
 
 const SPEC_NAMES := ["Мастер клинка", "Дуэлянт", "Натиск", "Теневой клинок"]
 const SPEC_TAGLINES := [
 	"Волна, что продолжает взмах",
 	"Один удар — одна цель",
-	"Рывок превращается в удар",
-	"Тень помнит ваш удар",
+	"Рывок даёт импульс для Обвала",
+	"Тени сами атакуют врагов",
 ]
 const SPEC_MECHANICS := [
-	"Каждый третий взмах выпускает волну. На уровне 10 к ней добавляются две боковые дуги по 40%. Каждого врага ранит только сильнейшая дуга.",
-	"Только на капитанах. Прямые удары по отмеченной цели повышают множитель урона с ×1,0 до ×2,0, +20 п.п. за заряд, всего 5 зарядов. Смена цели или пауза дольше 2 с сбрасывает серию, рывок её сохраняет.",
-	"Рывок сквозь врагов наносит 70% урона и даёт один импульс. Удар с воздуха расходует импульс на +50% урона. Попадание такого удара по врагу один раз вдвое сокращает оставшийся откат рывка.",
-	"После рывка на месте старта остаётся неподвижная тень на 3 с. С задержкой 0,5 с она повторяет обычные взмахи силой 25%, ударяя из своей позиции в точку прицела. Тень не создаёт новых теней.",
+	"Каждый третий взмах выпускает волну. На уровне 10 появляются две боковые дуги по 40%. Рывок на 6 м, откат 3 с.",
+	"Только по капитанам. Прямые удары по одной цели наращивают урон с ×1,0 до ×2,0. Смена цели или пауза дольше 5 с сбрасывают серию, рывок её сохраняет. Откат рывка 1 с.",
+	"Рывок на 6 м: 0,5 с защиты после рывка и 0,5 с после «Обвала», даже без попадания; защита не суммируется. Откат рывка 1 с. Попадание наносит 70% урона и даёт импульс: «Обвал» сильнее на 50% и шире до 3 м.",
+	"Рывок оставляет одну тень. Она сама атакует врагов. С уровнем растут число теней, урон и радиус. С уровня 7 тени бьют и по кругу.",
 ]
 const SPEC_CAPTIONS := [
 	"",
-	"×1,0–×2,0 · 5 зарядов · сброс 2 с",
-	"Один импульс за рывок · удар с воздуха",
-	"Одна тень · не создаёт новых теней",
+	"Рывок 6 м · откат 1 с · фокус 5 с",
+	"Урон растёт с уровнем · радиус 2,5 м, с импульсом 3 м",
+	"Жизнь 5–12 с · сила 25–55% · сектор 120° с ур. 4",
 ]
 const WAVE_LEVELS := [2, 4, 7, 10]
 const WAVE_PERCENTS := [20, 40, 70, 100]
@@ -45,28 +45,52 @@ const SKILL_NAMES := [
 	"Гравитационный удар",
 	"Эхо удара",
 	"Отложенный разрез",
+	"Круговой разрез",
+	"Право на дуэль",
+	"Разгон",
+	"Теневые оковы",
 ]
-const SKILL_SCHOOLS := [0, 0, 1, 1, 2, 2, 3, 3]
 const SKILL_SHORT := [
 	"Осколки по соседям",
 	"Дальше и шире",
 	"Рана со временем",
 	"Добивание и урон капитану",
 	"Огонь после рывка",
-	"Притяжение при приземлении",
+	"Обвал и притяжение",
 	"Повтор третьего удара",
 	"Разрез после рывка",
+	"Круг и усиление Обвала с Вихрем",
+	"Отброс волной после рывка",
+	"Импульс за пройденный путь",
+	"Зона замедления после рывка",
 ]
-const SKILL_COMPACT := ["Осколки", "Дальность", "Рана", "Порог", "Огонь", "Радиус", "Эхо", "Разрез"]
+const SKILL_COMPACT := [
+	"Осколки",
+	"Дальность",
+	"Рана",
+	"Порог",
+	"Огонь",
+	"Притяжение",
+	"Эхо",
+	"Разрез",
+	"Круг",
+	"Дуэль",
+	"Разгон",
+	"Оковы",
+]
 const SKILL_GENERAL := [
 	"Убийство прямым ударом меча ранит соседей осколками.",
 	"Взмах клинка достаёт дальше и задевает врагов на большем расстоянии.",
 	"Прямой удар меча оставляет кровоточащую рану с периодическим уроном.",
 	"Третий удар добивает раненого рядового врага, а капитану наносит дополнительный урон.",
 	"После рывка на земле остаётся огонь, который жжёт врагов.",
-	"Приземление после удара с воздуха стягивает ближайших врагов.",
+	"Открывает «Обвал» другим школам. У всех школ «Обвал» стягивает врагов к месту удара вместо отбрасывания.",
 	"Третий удар через короткую задержку повторяет часть урона по задетым целям.",
 	"После рывка в точке старта с задержкой проходит разрез.",
+	"Третий обычный взмах, даже мимо, рубит по кругу и отбрасывает. «Обвал» и «Вихрь»: +0,2 м радиуса и +10% урона за ранг.",
+	"В конце рывка волна раздвигает живых врагов в стороны, не нанося им урона.",
+	"Пройденный по земле путь копит импульс: каждые 2 м дают +10% к следующему обычному взмаху; импульс тратится даже при промахе.",
+	"В точке старта рывка остаётся неподвижная зона, которая замедляет находящихся в ней врагов.",
 ]
 const SKILL_GROWTH_LABELS := [
 	"Урон осколков",
@@ -77,16 +101,24 @@ const SKILL_GROWTH_LABELS := [
 	"Радиус притяжения",
 	"Повторный урон",
 	"Урон разреза",
+	"Урон круга",
+	"Радиус дуэли",
+	"Потолок импульса",
+	"Замедление оков",
 ]
 const SKILL_BONUS_TEXT := [
 	"Убийства волной тоже дают осколки.",
 	"Ширина летящей волны растёт на +10% за каждый ранг.",
 	"Каждый заряд концентрации усиливает кровотечение отмеченного капитана на 20%.",
 	"Каждый заряд концентрации добавляет 4 п. п. к урону «Казни» по отмеченному капитану.",
-	"Импульс Натиска продлевает горение с 3 до 5 с.",
-	"Импульс усиливает притяжение на +50%.",
-	"Взмах тени тоже может оставить эхо.",
-	"Первая атака новой тени направляет дополнительный разрез к цели.",
+	"Рывок Натиска сквозь врагов продлевает горение с 3 до 5 с.",
+	"Импульс Натиска усиливает притяжение на +50%.",
+	"Каждая тень на своём 3-м попадании тоже оставляет эхо.",
+	"При исчезновении или замене тень бьёт по кругу.",
+	"У Мастера клинка радиус круга +1 м, а отброс — 3 м вместо 2 м.",
+	"Дуэлянт щадит только капитана в фокусе, а без него — ближайшего капитана в зоне. Фокус не меняется.",
+	"Рывок Натиска даёт двойной импульс за пройденный путь.",
+	"У Теневого клинка зона держится у каждой активной тени, пока она жива.",
 ]
 
 
@@ -184,20 +216,48 @@ static func spec_tile_titles(spec: int) -> PackedStringArray:
 		1:
 			return PackedStringArray(["ЦЕЛЬ", "ЗАРЯД", "ПОТОЛОК"])
 		2:
-			return PackedStringArray(["РЫВОК", "ИМПУЛЬС", "ОТКАТ"])
+			return PackedStringArray(["РЫВОК", "ИМПУЛЬС", "ОБВАЛ"])
 		3:
-			return PackedStringArray(["ТЕНЬ", "ЗАДЕРЖКА", "УРОН"])
+			return PackedStringArray(["ТЕНИ", "РАДИУС", "УРОН"])
 	return PackedStringArray()
 
 
-static func spec_tile_values(spec: int) -> PackedStringArray:
+static func rush_slam_mult(level: int) -> float:
+	return Rules.slam_mult(Rules.SPEC_RUSH, level, false)
+
+
+static func rush_slam_mult_text(level: int) -> String:
+	return _mult(rush_slam_mult(level))
+
+
+static func _mult(value: float) -> String:
+	return ("×%.2f" % value).replace(".", ",")
+
+
+static func shadow_cap(level: int) -> int:
+	return Rules.shadow_cap(level)
+
+
+static func shadow_pct(level: int) -> int:
+	return roundi(Rules.shadow_pct(level) * 100.0)
+
+
+static func shadow_radius(level: int) -> float:
+	return Rules.shadow_radius(level)
+
+
+static func spec_tile_values(spec: int, level: int = 2) -> PackedStringArray:
 	match spec:
 		1:
 			return PackedStringArray(["1", "+20 п.п.", "×2,0"])
 		2:
-			return PackedStringArray(["70%", "+50%", "×0,5"])
+			return PackedStringArray(["70%", "+50%", rush_slam_mult_text(level)])
 		3:
-			return PackedStringArray(["3 с", "0,5 с", "25%"])
+			return PackedStringArray([
+				str(shadow_cap(level)),
+				_metres(shadow_radius(level)),
+				"%d%%" % shadow_pct(level),
+			])
 	return PackedStringArray()
 
 
@@ -234,7 +294,7 @@ static func skill_name(id: int) -> String:
 
 
 static func skill_school(id: int) -> int:
-	return int(SKILL_SCHOOLS[clampi(id, 0, SKILL_COUNT - 1)])
+	return int(Rules.SKILL_OWNER[clampi(id, 0, SKILL_COUNT - 1)])
 
 
 static func skill_short(id: int) -> String:
@@ -293,6 +353,42 @@ static func delayed_percent(rank: int) -> int:
 	return roundi(Rules.delayed_pct(maxi(1, rank)) * 100.0)
 
 
+static func circle_percent(rank: int) -> int:
+	return roundi(Rules.circle_pct(maxi(1, rank)) * 100.0)
+
+
+static func circle_radius(rank: int, spec: int) -> float:
+	return Rules.circle_radius(maxi(1, rank), spec)
+
+
+static func circle_push(spec: int) -> float:
+	return Rules.circle_push(spec)
+
+
+static func circle_area_bonus(rank: int) -> float:
+	return Rules.area_bonus(maxi(0, rank))
+
+
+static func circle_area_percent(rank: int) -> int:
+	return roundi((Rules.area_mult(maxi(0, rank)) - 1.0) * 100.0)
+
+
+static func duel_radius(rank: int) -> float:
+	return Rules.duel_radius(maxi(1, rank))
+
+
+static func duel_push(rank: int) -> float:
+	return Rules.duel_push(maxi(1, rank))
+
+
+static func momentum_percent(rank: int) -> int:
+	return roundi(Rules.momentum_cap(maxi(1, rank)) * 100.0)
+
+
+static func shackle_percent(rank: int) -> int:
+	return roundi(Rules.shackle_slow(maxi(1, rank)) * 100.0)
+
+
 static func _metres(value: float) -> String:
 	var rounded: float = roundf(value)
 	if absf(value - rounded) < 0.001:
@@ -327,10 +423,18 @@ static func skill_value_text(id: int, rank: int) -> String:
 			return "%d%%" % echo_percent(rank)
 		7:
 			return "%d%%" % delayed_percent(rank)
+		8:
+			return "%d%%" % circle_percent(rank)
+		9:
+			return _metres(duel_radius(rank))
+		10:
+			return "%d%%" % momentum_percent(rank)
+		11:
+			return "%d%%" % shackle_percent(rank)
 	return "—"
 
 
-static func skill_note(id: int, after_rank: int) -> String:
+static func skill_note(id: int, after_rank: int, spec: int = -1) -> String:
 	var next_rank: int = maxi(1, after_rank)
 	match id:
 		0:
@@ -350,13 +454,27 @@ static func skill_note(id: int, after_rank: int) -> String:
 			var cap_pct: int = roundi(Rules.EXECUTE_CAP * 100.0)
 			return "Капитану +%d%% урона · порог до %d%%" % [elite_pct, cap_pct]
 		4:
-			return "Горит %s · Натиск продлевает до %s." % [_seconds(Rules.fire_life(false)), _seconds(Rules.fire_life(true))]
+			return "Горит %s · рывок Натиска сквозь врагов — %s." % [_seconds(Rules.fire_life(false)), _seconds(Rules.fire_life(true))]
 		5:
-			return "Урон в центре (2 м) · притяжение вокруг"
+			return "Откат «Обвала» у Натиска 3 с, у остальных 6 с."
 		6:
-			return "Через %s после третьего удара." % _seconds(Rules.ECHO_DELAY)
+			return "Через %s после третьего попадания." % _seconds(Rules.ECHO_DELAY)
 		7:
 			return "Через %s после рывка · зона %s." % [_seconds(Rules.DELAYED_DELAY), _metres(Rules.DELAYED_RADIUS)]
+		8:
+			return "Радиус %s · отброс %s · тяжёлые сопротивляются." % [
+				_metres(Rules.circle_radius(next_rank, spec)), _metres(Rules.circle_push(spec)),
+			]
+		9:
+			return "Радиус %s · отброс %s · без урона." % [
+				_metres(Rules.duel_radius(next_rank)), _metres(Rules.duel_push(next_rank)),
+			]
+		10:
+			return "Каждые 2 м пути — +10%% к взмаху · потолок %d%%." % momentum_percent(next_rank)
+		11:
+			return "Радиус %s · длительность %s · не складывается." % [
+				_metres(Rules.SHACKLE_RADIUS), _seconds(Rules.SHACKLE_LIFE),
+			]
 	return ""
 
 
@@ -667,6 +785,72 @@ static func draw_skill_glyph(canvas: CanvasItem, id: int, c: Vector2, r: float, 
 			canvas.draw_line(c, c + Vector2(0.30 * r, 0.10 * r), color, maxf(1.4, r * 0.085), true)
 			canvas.draw_line(c + Vector2(-0.88 * r, -0.76 * r), c + Vector2(0.86 * r, 0.82 * r),
 				Color(color.lightened(0.45), 0.95), maxf(1.5, r * 0.10), true)
+		8:
+			# Circle cut: a three-part spinning ring with outward shove blades.
+			for k in 3:
+				var arc_start: float = float(k) * TAU / 3.0 - 0.44
+				canvas.draw_arc(c, 0.72 * r, arc_start, arc_start + 0.88, 12,
+					Color(color.r, color.g, color.b, 0.95), maxf(1.5, r * 0.125), true)
+			for k in 3:
+				var shove_angle: float = float(k) * TAU / 3.0 + 0.48
+				var shove_dir: Vector2 = Vector2(cos(shove_angle), sin(shove_angle))
+				var shove_side: Vector2 = Vector2(-shove_dir.y, shove_dir.x) * r * 0.13
+				var shove_base: Vector2 = c + shove_dir * 0.50 * r
+				var shove_tip: Vector2 = c + shove_dir * 1.02 * r
+				canvas.draw_colored_polygon(PackedVector2Array([shove_tip, shove_base + shove_side, shove_base - shove_side]),
+					color.lightened(0.20))
+			canvas.draw_colored_polygon(_diamond4(c, 0.20 * r), color.lightened(0.35))
+		9:
+			# Duel: a spared focus diamond pushing two sides outward.
+			canvas.draw_polyline(_diamond5(c, 0.29 * r), color.lightened(0.15), maxf(1.4, r * 0.095), true)
+			canvas.draw_circle(c, 0.09 * r, color.lightened(0.32))
+			for k in 2:
+				var side_sign: float = -1.0 if k == 0 else 1.0
+				var shaft_start: Vector2 = c + Vector2(side_sign * 0.44 * r, 0.0)
+				var shaft_end: Vector2 = c + Vector2(side_sign * 0.94 * r, 0.0)
+				canvas.draw_line(shaft_start, shaft_end, color, maxf(1.5, r * 0.115), true)
+				canvas.draw_colored_polygon(PackedVector2Array([
+					c + Vector2(side_sign * 1.06 * r, 0.0),
+					shaft_end + Vector2(0.0, -0.22 * r),
+					shaft_end + Vector2(0.0, 0.22 * r),
+				]), color.lightened(0.18))
+		10:
+			# Momentum: a grounded trail arcing into a fast rising arrow.
+			var trail: PackedVector2Array = PackedVector2Array([
+				c + Vector2(-0.94 * r, 0.68 * r), c + Vector2(-0.42 * r, 0.68 * r),
+				c + Vector2(0.06 * r, 0.46 * r), c + Vector2(0.48 * r, 0.08 * r),
+			])
+			canvas.draw_polyline(trail, Color(color.r, color.g, color.b, 0.56), maxf(1.2, r * 0.075), true)
+			canvas.draw_circle(c + Vector2(-0.72 * r, 0.68 * r), 0.08 * r, Color(color.r, color.g, color.b, 0.65))
+			canvas.draw_circle(c + Vector2(-0.34 * r, 0.62 * r), 0.08 * r, Color(color.r, color.g, color.b, 0.82))
+			canvas.draw_circle(c + Vector2(0.06 * r, 0.42 * r), 0.08 * r, color.lightened(0.25))
+			canvas.draw_line(c + Vector2(-0.34 * r, 0.20 * r), c + Vector2(0.50 * r, -0.62 * r),
+				color, maxf(1.6, r * 0.12), true)
+			canvas.draw_colored_polygon(PackedVector2Array([
+				c + Vector2(0.66 * r, -0.78 * r), c + Vector2(0.12 * r, -0.62 * r),
+				c + Vector2(0.50 * r, -0.18 * r),
+			]), color.lightened(0.18))
+			canvas.draw_polyline(PackedVector2Array([
+				c + Vector2(-0.74 * r, -0.48 * r), c + Vector2(-0.30 * r, -0.34 * r),
+				c + Vector2(-0.46 * r, 0.06 * r),
+			]), Color(color.r, color.g, color.b, 0.62), maxf(1.3, r * 0.085), true)
+		11:
+			# Shadow shackles: a lock held inside a slowing zone ring.
+			canvas.draw_arc(c, 0.86 * r, 0.0, TAU, 32, Color(color.r, color.g, color.b, 0.90),
+				maxf(1.4, r * 0.095), true)
+			for k in 4:
+				var link_angle: float = float(k) * PI * 0.5 + PI * 0.25
+				var link_pos: Vector2 = c + Vector2(cos(link_angle), sin(link_angle)) * 0.86 * r
+				canvas.draw_circle(link_pos, 0.10 * r, color.lightened(0.25))
+			canvas.draw_arc(c + Vector2(0.0, -0.08 * r), 0.30 * r, PI, TAU, 16,
+				color.lightened(0.18), maxf(1.5, r * 0.105), true)
+			canvas.draw_colored_polygon(PackedVector2Array([
+				c + Vector2(-0.34 * r, -0.06 * r), c + Vector2(0.34 * r, -0.06 * r),
+				c + Vector2(0.34 * r, 0.48 * r), c + Vector2(-0.34 * r, 0.48 * r),
+			]), color)
+			canvas.draw_circle(c + Vector2(0.0, 0.20 * r), 0.09 * r, Color(0.03, 0.06, 0.10, 0.88))
+			canvas.draw_line(c + Vector2(0.0, 0.22 * r), c + Vector2(0.0, 0.36 * r),
+				Color(0.03, 0.06, 0.10, 0.88), maxf(1.2, r * 0.07), true)
 
 
 static func draw_glyph_badge(canvas: CanvasItem, id: int, c: Vector2, r: float, accent: Color, hover: float = 0.0) -> void:

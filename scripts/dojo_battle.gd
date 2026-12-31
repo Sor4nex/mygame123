@@ -14,23 +14,38 @@ const SIDE_ANGLE_RAD := 0.5585053606 # 32 degrees
 const DASH_HIT_RADIUS := 0.45
 const DASH_PUSH := 1.2
 const SHADOW_SWING_TIME := 0.32
+const SHADOW_FIRST_DELAY := 0.2
+const SHADOW_RETRY := 0.12
+const SHADOW_WIDE_DOT := 0.5 # cos(60 degrees) => 120 degree cone
+const SHADOW_PUSH := 0.2
 const DELAYED_ARC_DEG := 90.0
 const PULL_DURATION := 0.30
 const PULL_SPEED := 10.0
 const PULL_MIN_DIST := 0.55
 const NARROW_AIM_DOT := 0.8829475929 # cos(28 degrees)
-const GRAVITY_IMPACT_MAX := 2.0
+const HEAVY_PUSH_MULT := 0.35
+
+
+class ShadowSlot:
+	var remaining: float = 0.0
+	var pos: Vector3 = Vector3.ZERO
+	var dir: Vector3 = Vector3.FORWARD
+	var attacks: int = 0
+	var swing: float = -1.0
+	var combo: int = 0
+	var spinning: bool = false
+	var timer: float = 0.0
+	var order: int = 0
+
 
 # Public read-only state for the UI layer.
 var focus: int = -1
 var stacks: int = 0
 var impulse: bool = false
-var shadow_time: float = 0.0
-var shadow_pos: Vector3 = Vector3.ZERO
-var shadow_dir: Vector3 = Vector3.FORWARD
-var shadow_swing: float = -1.0
-var shadow_combo: int = 0
+var slam_cd: float = 0.0
+var shadows: Array[ShadowSlot] = []
 var effects: Array[Dictionary] = []
+var momentum_bonus: float = 0.0
 
 var _time: float = 0.0
 var _focus_hit_time: float = -1.0
@@ -42,7 +57,6 @@ var _fires: Array[Dictionary] = []
 var _pulls: Array[Dictionary] = []
 var _delayed: Array[Dictionary] = []
 var _echoes: Array[Dictionary] = []
-var _halve_dash: bool = false
 
 var _rush_active: bool = false
 var _rush_prev: Vector3 = Vector3.ZERO
@@ -54,10 +68,19 @@ var _fire_track_start: Vector3 = Vector3.ZERO
 var _fire_track_prev: Vector3 = Vector3.ZERO
 var _fire_track_segments: Array[Dictionary] = []
 
-var _shadow_pending: Array[Dictionary] = []
-var _shadow_attacks: int = 0
-var _shadow_swing_start: float = 0.0
-var _shadow_until: float = 0.0
+var _shadow_birth: int = 0
+
+var _momentum_dist: float = 0.0
+var _dash_active: bool = false
+var _shackle_zones: Array[Dictionary] = []
+var _shackle_dirty: bool = true
+var _shackle_rank_applied: int = -1
+var _shackle_spec_applied: int = -1
+
+
+func _init() -> void:
+	for i in Rules.SHADOW_SLOTS:
+		shadows.append(ShadowSlot.new())
 
 
 # Full combat wipe on reset / stage configure. Public UI mirrors go home too.
@@ -65,11 +88,7 @@ func reset() -> void:
 	focus = -1
 	stacks = 0
 	impulse = false
-	shadow_time = 0.0
-	shadow_pos = Vector3.ZERO
-	shadow_dir = Vector3.FORWARD
-	shadow_swing = -1.0
-	shadow_combo = 0
+	slam_cd = 0.0
 	effects.clear()
 	_time = 0.0
 	_focus_hit_time = -1.0
@@ -80,7 +99,6 @@ func reset() -> void:
 	_pulls.clear()
 	_delayed.clear()
 	_echoes.clear()
-	_halve_dash = false
 	_rush_active = false
 	_rush_prev = Vector3.ZERO
 	_rush_hits.clear()
@@ -89,25 +107,47 @@ func reset() -> void:
 	_fire_track_start = Vector3.ZERO
 	_fire_track_prev = Vector3.ZERO
 	_fire_track_segments.clear()
-	_shadow_pending.clear()
-	_shadow_attacks = 0
-	_shadow_swing_start = 0.0
-	_shadow_until = 0.0
+	_shadow_birth = 0
+	momentum_bonus = 0.0
+	_momentum_dist = 0.0
+	_dash_active = false
+	_shackle_zones.clear()
+	_shackle_dirty = true
+	_shackle_rank_applied = -1
+	_shackle_spec_applied = -1
+	for slot in shadows:
+		slot.remaining = 0.0
+		slot.pos = Vector3.ZERO
+		slot.dir = Vector3.FORWARD
+		slot.attacks = 0
+		slot.swing = -1.0
+		slot.combo = 0
+		slot.spinning = false
+		slot.timer = 0.0
+		slot.order = 0
 
 
-# Gravity slams keep the initial impact tight so surrounding victims are pulled.
+# Slam geometry comes from the rules table for the active spec and impulse.
 func slam_radius(lab, radius: float) -> float:
 	if lab == null:
 		return radius
+	var base: float = Rules.slam_radius(int(lab.spec), impulse)
+	var rank: int = int(lab.ranks[Rules.SK_CIRCLE])
+	if rank > 0:
+		base += Rules.area_bonus(rank)
+	return base
+
+
+func can_slam(lab) -> bool:
+	if lab == null or slam_cd > 0.0:
+		return false
 	var ranks: PackedInt32Array = lab.ranks
-	if int(ranks[Rules.SK_GRAVITY]) > 0:
-		return minf(GRAVITY_IMPACT_MAX, radius)
-	return radius
+	return Rules.slam_unlocked(int(lab.spec), int(ranks[Rules.SK_GRAVITY]))
 
 
 # Called by combat.gd when a normal/power sword strike resolves in dojo mode.
 # Primary target is selected before any damage, then blade_cut is emitted even
-# on a miss so shadow copies and wave launches keep working.
+# on a miss so wave launches keep working.
 func strike(combat, lab, at: Vector3, direction: Vector3, power: bool) -> void:
 	if combat == null or lab == null:
 		return
@@ -130,6 +170,9 @@ func strike(combat, lab, at: Vector3, direction: Vector3, power: bool) -> void:
 	var wide_rank: int = int(ranks[Rules.SK_WIDE])
 	var base: float = float(profile.damage[0])
 	var raw_melee: float = float(profile.power_damage) if power else float(profile.damage[combo])
+	var momentum_rank: int = int(ranks[Rules.SK_MOMENTUM])
+	if not power and momentum_rank > 0 and momentum_bonus > 0.0:
+		raw_melee *= 1.0 + momentum_bonus
 	var push_melee: float = float(profile.power_push) if power else float(profile.push[combo])
 
 	# Gather the cone and pick the precise pre-hit primary.
@@ -190,13 +233,11 @@ func strike(combat, lab, at: Vector3, direction: Vector3, power: bool) -> void:
 				best_align = cand_align[k]
 				primary = cand_slots[k]
 
-	# Pre-hit hooks: FX primary marker, shadow copy, then damage.
+	# Pre-hit hook: FX primary marker, then damage.
 	var raw_serial = combat.get("serial")
 	var serial: int = int(raw_serial) if raw_serial != null else 0
 	if combat.has_signal("blade_cut"):
 		combat.blade_cut.emit(serial, primary)
-	if spec == Rules.SPEC_SHADOW and shadow_time > 0.0:
-		_schedule_shadow(profile, at, facing, reach, combo, power, Vector3(lab.aim_point))
 
 	var rank_split: int = int(ranks[Rules.SK_SPLIT])
 	var rank_bleed: int = int(ranks[Rules.SK_BLEED])
@@ -266,8 +307,76 @@ func strike(combat, lab, at: Vector3, direction: Vector3, power: bool) -> void:
 				"raw": raw * Rules.echo_pct(rank_echo),
 			})
 
+	if third and int(ranks[Rules.SK_CIRCLE]) > 0:
+		_circle_cut(combat, lab, at, base)
 	if spec == Rules.SPEC_BLADE and third:
 		_launch_wave(combat, lab, at, facing, reach, base, level, wide_rank, sword_hits)
+	if not power and momentum_rank > 0:
+		_consume_momentum()
+
+
+func _circle_cut(combat, lab, at: Vector3, base: float) -> void:
+	var rank: int = int(lab.ranks[Rules.SK_CIRCLE])
+	if rank <= 0:
+		return
+	var crowd = combat.crowd
+	if crowd == null:
+		return
+	var spec: int = int(lab.spec)
+	var radius: float = Rules.circle_radius(rank, spec)
+	var push_base: float = Rules.circle_push(spec)
+	var raw: float = base * Rules.circle_pct(rank)
+	_emit("circle", at, Vector3.ZERO, radius, 0.3)
+	for i in int(crowd.positions.size()):
+		if int(crowd.alive[i]) == 0:
+			continue
+		var pos: Vector3 = crowd.positions[i]
+		var offset: Vector3 = pos - at
+		offset.y = 0.0
+		var body: float = 0.38 if int(crowd.heavy[i]) != 0 else 0.33
+		var reach: float = radius + body
+		if offset.length_squared() > reach * reach:
+			continue
+		if not combat._clear_path(at, pos):
+			continue
+		var dir_i: Vector3 = _flat_dir(offset, Vector3.FORWARD)
+		var push: float = push_base
+		if int(crowd.heavy[i]) != 0 and not _is_elite(crowd, i):
+			push *= HEAVY_PUSH_MULT
+		_apply_hit(combat, i, dir_i, raw, push, -1)
+
+
+func _consume_momentum() -> void:
+	momentum_bonus = 0.0
+	_momentum_dist = 0.0
+
+
+func track_move(lab, from: Vector3, to: Vector3, is_dash: bool) -> void:
+	if lab == null:
+		return
+	var rank: int = int(lab.ranks[Rules.SK_MOMENTUM])
+	if rank <= 0:
+		momentum_bonus = 0.0
+		_momentum_dist = 0.0
+		return
+	var dist: float = _flat_dist(from, to)
+	if dist <= 0.0:
+		return
+	if is_dash and int(lab.spec) == Rules.SPEC_RUSH:
+		dist *= 2.0
+	var cap: float = Rules.momentum_cap(rank)
+	if momentum_bonus >= cap - 0.00001:
+		momentum_bonus = cap
+		_momentum_dist = 0.0
+		return
+	_momentum_dist += dist
+	while _momentum_dist >= Rules.MOMENTUM_DISTANCE - 0.00001:
+		_momentum_dist -= Rules.MOMENTUM_DISTANCE
+		momentum_bonus = minf(cap, momentum_bonus + Rules.MOMENTUM_STEP)
+		if momentum_bonus >= cap - 0.00001:
+			momentum_bonus = cap
+			_momentum_dist = 0.0
+			break
 
 
 # Called by combat.gd for whirlwind and air slam.
@@ -277,35 +386,36 @@ func circle(combat, lab, at: Vector3, slam: bool, radius: float, serial: int) ->
 	var crowd = combat.crowd
 	if crowd == null:
 		return
+	var rank_circle: int = int(lab.ranks[Rules.SK_CIRCLE])
 	if not slam:
-		combat._area(at, radius, serial, -1, T.RING_DAMAGE, T.RING_PUSH, false)
+		var ring_dmg: int = T.RING_DAMAGE
+		if rank_circle > 0:
+			ring_dmg = maxi(1, roundi(float(T.RING_DAMAGE) * Rules.area_mult(rank_circle)))
+		combat._area(at, radius, serial, -1, ring_dmg, T.RING_PUSH, false)
+		return
+	if not can_slam(lab):
 		return
 	var spec: int = int(lab.spec)
+	var level: int = int(lab.level)
 	var ranks: PackedInt32Array = lab.ranks
 	var used_impulse: bool = impulse
+	var impact_radius: float = slam_radius(lab, radius)
 	if used_impulse:
 		impulse = false
-	var mult: float = Rules.IMPULSE_SLAM_MULT if used_impulse else 1.0
-	var dmg: int = roundi(float(T.SLAM_DAMAGE) * mult)
-	var impact_radius: float = slam_radius(lab, radius)
+	var mult: float = Rules.slam_mult(spec, level, used_impulse)
+	if rank_circle > 0:
+		mult *= Rules.area_mult(rank_circle)
+	var base: float = float(combat.profile.damage[0])
+	var dmg: int = maxi(1, roundi(base * mult))
+	slam_cd = Rules.slam_cd(spec)
 	var rank_g: int = int(ranks[Rules.SK_GRAVITY])
 	var used_gravity: bool = rank_g > 0
-	var hit_count: int = 0
-	for i in crowd.positions.size():
-		if int(crowd.alive[i]) == 0:
-			continue
-		var body: float = 0.38 if int(crowd.heavy[i]) != 0 else 0.33
-		var reach_i: float = impact_radius + body
-		if at.distance_squared_to(crowd.positions[i]) <= reach_i * reach_i:
-			hit_count += 1
 	var slam_push: float = 0.0 if used_gravity else T.SLAM_PUSH
 	combat._area(at, impact_radius, serial, -1, dmg, slam_push, true)
-	if spec == Rules.SPEC_RUSH and hit_count > 0:
-		_halve_dash = true
 	if used_gravity:
 		var pull_r: float = Rules.gravity_radius(rank_g)
 		var speed: float = PULL_SPEED
-		if used_impulse:
+		if used_impulse and spec == Rules.SPEC_RUSH:
 			speed *= Rules.GRAVITY_IMPULSE_MULT
 		_pulls.append({"center": at, "radius": pull_r, "time": PULL_DURATION, "speed": speed})
 		_emit("gravity", at, Vector3.ZERO, pull_r, PULL_DURATION)
@@ -332,6 +442,7 @@ func on_dash(g, lab) -> void:
 	if combat != null:
 		base = float(combat.profile.damage[0])
 
+	_dash_active = true
 	_rush_active = false
 	_rush_hits.clear()
 	_rush_hit_any = false
@@ -357,22 +468,24 @@ func on_dash(g, lab) -> void:
 		})
 
 	if spec == Rules.SPEC_SHADOW:
-		shadow_time = Rules.SHADOW_LIFE
-		_shadow_until = _time + Rules.SHADOW_LIFE
-		shadow_pos = origin
-		shadow_dir = dd
-		shadow_combo = 0
-		_shadow_pending.clear()
-		_shadow_attacks = 0
-		_shadow_swing_start = _time
-		shadow_swing = -1.0
+		_spawn_shadow(combat, lab, origin, dd)
+
+	var shackle_rank: int = int(ranks[Rules.SK_SHACKLES])
+	if shackle_rank > 0 and spec != Rules.SPEC_SHADOW:
+		_shackle_zones.append({"center": origin, "time": Rules.SHACKLE_LIFE})
+	var crowd = g.get("horde")
+	if crowd != null:
+		_sync_slow(crowd, lab)
 
 
 # One simulation tick. Advances all timers, hazards, pending echoes/delayed
-# cuts and shadow copies, and expires cosmetic events.
+# cuts and shadow clones, and expires cosmetic events.
 func step(g, lab, dt: float) -> void:
 	var delta: float = maxf(0.0, dt)
 	_time += delta
+	slam_cd = maxf(0.0, slam_cd - delta)
+	if slam_cd <= 0.00001:
+		slam_cd = 0.0
 	for j in range(effects.size() - 1, -1, -1):
 		var ev: Dictionary = effects[j]
 		var ev_age: float = float(ev["age"]) + delta
@@ -389,11 +502,6 @@ func step(g, lab, dt: float) -> void:
 		return
 	if focus >= 0 and (not _focus_valid(crowd) or _time - _focus_hit_time > Rules.DUELIST_FOCUS_TIMEOUT):
 		_reset_focus()
-	if _halve_dash:
-		_halve_dash = false
-		var raw_cd = g.get("dash_cd")
-		if raw_cd != null:
-			g.dash_cd = float(raw_cd) * 0.5
 
 	var base: float = float(combat.profile.damage[0])
 	var hero: Vector3 = _hero_pos(g)
@@ -405,6 +513,12 @@ func step(g, lab, dt: float) -> void:
 		_rush_prev = hero
 		if not dashing:
 			_rush_active = false
+
+	if _dash_active and not dashing:
+		_dash_active = false
+		_duel_push(combat, lab, hero)
+
+	_step_shackles(lab, crowd, delta)
 
 	if _fire_track_active:
 		var moved: float = _flat_dist(_fire_track_prev, hero)
@@ -421,7 +535,106 @@ func step(g, lab, dt: float) -> void:
 	_step_pulls(combat, crowd, delta)
 	_step_delayed(combat, crowd)
 	_step_echoes(combat, crowd)
-	_step_shadow(combat, crowd, lab)
+	if int(lab.spec) == Rules.SPEC_SHADOW:
+		_step_shadows(combat, lab, crowd, delta)
+
+
+func _duel_push(combat, lab, center: Vector3) -> void:
+	var rank: int = int(lab.ranks[Rules.SK_DUEL])
+	if rank <= 0:
+		return
+	var crowd = combat.crowd
+	if crowd == null:
+		return
+	var radius: float = Rules.duel_radius(rank)
+	var push: float = Rules.duel_push(rank)
+	_emit("duel", center, Vector3.ZERO, radius, 0.3)
+	var spec: int = int(lab.spec)
+	var spare: int = -1
+	if spec == Rules.SPEC_DUELIST:
+		if focus >= 0 and _focus_valid(crowd):
+			spare = focus
+		else:
+			var best_dist2: float = INF
+			for i in int(crowd.positions.size()):
+				if int(crowd.alive[i]) == 0 or not _is_elite(crowd, i):
+					continue
+				var pos: Vector3 = crowd.positions[i]
+				var offset: Vector3 = pos - center
+				offset.y = 0.0
+				var dist2: float = offset.length_squared()
+				var body: float = 0.38 if int(crowd.heavy[i]) != 0 else 0.33
+				var reach: float = radius + body
+				if dist2 > reach * reach or not combat._clear_path(center, pos):
+					continue
+				if dist2 < best_dist2:
+					best_dist2 = dist2
+					spare = i
+	var raw_facing: Variant = combat.get("facing")
+	var fallback: Vector3 = Vector3.FORWARD
+	if raw_facing is Vector3:
+		fallback = _flat_dir(raw_facing, Vector3.FORWARD)
+	for i in int(crowd.positions.size()):
+		if int(crowd.alive[i]) == 0 or i == spare:
+			continue
+		var pos: Vector3 = crowd.positions[i]
+		var offset: Vector3 = pos - center
+		offset.y = 0.0
+		var body: float = 0.38 if int(crowd.heavy[i]) != 0 else 0.33
+		var reach: float = radius + body
+		if offset.length_squared() > reach * reach:
+			continue
+		if not combat._clear_path(center, pos):
+			continue
+		var dir_i: Vector3 = _flat_dir(offset, fallback)
+		crowd.knockback(i, dir_i, push)
+
+
+func _sync_slow(crowd, lab) -> void:
+	if crowd == null or lab == null:
+		return
+	var rank: int = int(lab.ranks[Rules.SK_SHACKLES])
+	var spec: int = int(lab.spec)
+	var centers := PackedVector3Array()
+	if rank > 0:
+		if spec == Rules.SPEC_SHADOW:
+			for slot in shadows:
+				if slot.remaining > 0.0:
+					centers.append(slot.pos)
+		else:
+			for zone in _shackle_zones:
+				var center: Vector3 = zone["center"]
+				centers.append(center)
+	crowd.slow_radius = Rules.SHACKLE_RADIUS
+	crowd.slow_fraction = Rules.shackle_slow(rank) if rank > 0 else 0.0
+	crowd.slow_centers = centers
+	_shackle_dirty = false
+	_shackle_rank_applied = rank
+	_shackle_spec_applied = spec
+
+
+func _step_shackles(lab, crowd, delta: float) -> void:
+	var rank: int = int(lab.ranks[Rules.SK_SHACKLES])
+	var spec: int = int(lab.spec)
+	var changed: bool = false
+	if spec == Rules.SPEC_SHADOW:
+		if not _shackle_zones.is_empty():
+			_shackle_zones.clear()
+			changed = true
+	elif rank <= 0:
+		if not _shackle_zones.is_empty():
+			_shackle_zones.clear()
+			changed = true
+	else:
+		for zi in range(_shackle_zones.size() - 1, -1, -1):
+			var zone: Dictionary = _shackle_zones[zi]
+			var left: float = float(zone["time"]) - delta
+			zone["time"] = left
+			if left <= 0.0:
+				_shackle_zones.remove_at(zi)
+				changed = true
+	if changed or _shackle_dirty or _shackle_rank_applied != rank or _shackle_spec_applied != spec:
+		_sync_slow(crowd, lab)
 
 
 # ---------------------------------------------------------------------------
@@ -1024,7 +1237,7 @@ func _pull_tick(combat, crowd, pull: Dictionary, dt: float) -> void:
 
 
 # ---------------------------------------------------------------------------
-# Delayed cut: forward cone from the dash origin, and from a shadow's opener.
+# Delayed cut: forward cone from the dash origin, and circular blast on shadow expiry.
 
 func _step_delayed(combat, crowd) -> void:
 	for di in range(_delayed.size() - 1, -1, -1):
@@ -1083,111 +1296,180 @@ func _step_echoes(combat, crowd) -> void:
 
 
 # ---------------------------------------------------------------------------
-# Shadow: stationary for 3s, repeats swings after 0.5s at 25% damage.
+# Shadow: autonomous stationary clones spawned at dash start.
 
-func _schedule_shadow(profile, at: Vector3, facing: Vector3, reach: float, combo: int, power: bool, aim_point: Vector3) -> void:
-	if shadow_time <= 0.0:
+func _spawn_shadow(combat, lab, origin: Vector3, direction: Vector3) -> void:
+	if combat == null or lab == null:
 		return
-	var target: Vector3 = at + facing * reach
-	if aim_point.is_finite():
-		var click_offset: Vector3 = aim_point - at
-		click_offset.y = 0.0
-		if click_offset.dot(facing) > 0.0:
-			target = aim_point
-	var offset: Vector3 = target - shadow_pos
-	offset.y = 0.0
-	var sdir: Vector3 = facing
-	if offset.length_squared() > 0.0025:
-		sdir = offset.normalized()
-	var base_dmg: float = float(profile.power_damage) if power else float(profile.damage[clampi(combo, 0, 2)])
-	_shadow_pending.append({
-		"due": _time + Rules.SHADOW_DELAY,
-		"dir": sdir,
-		"combo": combo,
-		"power": power,
-		"raw": base_dmg * Rules.SHADOW_PCT,
+	var level: int = int(lab.level)
+	var cap: int = Rules.shadow_cap(level)
+	if cap <= 0:
+		return
+	var active: int = 0
+	var oldest: ShadowSlot = null
+	for slot in shadows:
+		if slot.remaining > 0.0:
+			active += 1
+			if oldest == null or slot.order < oldest.order:
+				oldest = slot
+	var target: ShadowSlot = null
+	if active >= cap and oldest != null:
+		target = oldest
+		_shadow_expire(combat, lab, target)
+	else:
+		for slot in shadows:
+			if slot.remaining <= 0.0:
+				target = slot
+				break
+	if target == null:
+		return
+	_shadow_birth += 1
+	target.remaining = Rules.shadow_life(level)
+	target.pos = origin
+	target.dir = _flat_dir(direction, Vector3.FORWARD)
+	target.attacks = 0
+	target.swing = -1.0
+	target.combo = 0
+	target.spinning = false
+	target.timer = SHADOW_FIRST_DELAY
+	target.order = _shadow_birth
+
+
+# Clone expiry/replacement: one immediate 360 degree delayed-cut blast, no chains.
+func _shadow_expire(combat, lab, slot: ShadowSlot) -> void:
+	slot.remaining = 0.0
+	slot.timer = 0.0
+	slot.swing = -1.0
+	slot.spinning = false
+	if combat == null or lab == null:
+		return
+	var crowd = combat.crowd
+	if crowd != null:
+		_sync_slow(crowd, lab)
+	var ranks: PackedInt32Array = lab.ranks
+	var rank: int = int(ranks[Rules.SK_DELAYED])
+	if rank <= 0:
+		return
+	if crowd == null:
+		return
+	var base: float = float(combat.profile.damage[0])
+	var raw: float = base * Rules.delayed_pct(rank)
+	_do_delayed(combat, crowd, {
+		"origin": slot.pos,
+		"dir": _flat_dir(slot.dir, Vector3.FORWARD),
+		"radius": Rules.DELAYED_RADIUS,
+		"arc": 360.0,
+		"raw": raw,
 	})
 
 
-func _step_shadow(combat, crowd, lab) -> void:
-	if _shadow_until > 0.0 or shadow_time > 0.0:
-		var cutoff: float = minf(_time, _shadow_until)
-		var idx: int = 0
-		while idx < _shadow_pending.size():
-			var pending: Dictionary = _shadow_pending[idx]
-			if float(pending["due"]) > cutoff + 0.00001:
-				idx += 1
-				continue
-			_shadow_pending.remove_at(idx)
-			_shadow_attack(combat, crowd, lab, pending)
-		shadow_time = maxf(0.0, _shadow_until - _time)
-		if shadow_time <= 0.0:
-			_shadow_pending.clear()
-			shadow_swing = -1.0
-	if shadow_swing >= 0.0:
-		if shadow_time <= 0.0:
-			shadow_swing = -1.0
-		else:
-			shadow_swing = (_time - _shadow_swing_start) / SHADOW_SWING_TIME
-			if shadow_swing >= 1.0:
-				shadow_swing = -1.0
+func _step_shadows(combat, lab, crowd, delta: float) -> void:
+	var level: int = int(lab.level)
+	var interval: float = Rules.shadow_interval(level)
+	var radius: float = Rules.shadow_radius(level)
+	var spin_every: int = Rules.shadow_spin_every(level)
+	var rank_echo: int = int(lab.ranks[Rules.SK_ECHO])
+	for slot in shadows:
+		if slot.remaining <= 0.0:
+			continue
+		if slot.swing >= 0.0:
+			slot.swing += delta / SHADOW_SWING_TIME
+			if slot.swing >= 1.0:
+				slot.swing = -1.0
+				slot.spinning = false
+		slot.remaining -= delta
+		if slot.remaining <= 0.0:
+			_shadow_expire(combat, lab, slot)
+			continue
+		slot.timer -= delta
+		if slot.timer <= 0.00001:
+			if _shadow_attack(combat, crowd, slot, level, radius, spin_every, rank_echo):
+				slot.timer = interval
+			else:
+				slot.timer = SHADOW_RETRY
 
 
-func _shadow_attack(combat, crowd, lab, pending: Dictionary) -> void:
-	var origin: Vector3 = shadow_pos
-	var dir: Vector3 = _flat_dir(pending["dir"], shadow_dir)
-	var raw: float = float(pending["raw"])
-	var combo: int = int(pending["combo"])
-	var power: bool = bool(pending["power"])
-	var arc_deg: float = float(combat.blade_arc())
-	var reach: float = float(combat.blade_radius())
-	var profile = combat.profile
-	var push: float = float(profile.power_push) if power else float(profile.push[clampi(combo, 0, 2)])
-	shadow_dir = dir
-	shadow_combo = combo
-	shadow_swing = 0.0
-	_shadow_swing_start = _time
-	_emit("shadow", origin, dir, reach, 0.30)
+func _shadow_attack(combat, crowd, slot: ShadowSlot, level: int, radius: float, spin_every: int, rank_echo: int) -> bool:
+	var origin: Vector3 = slot.pos
+	var target: int = _nearest_reachable(combat, crowd, origin, radius)
+	if target < 0:
+		return false
+	var attack_no: int = slot.attacks + 1
+	slot.combo = slot.attacks % 3
+	slot.attacks = attack_no
+	var circular: bool = spin_every > 0 and attack_no % spin_every == 0
+	slot.spinning = circular
+	slot.swing = 0.0
+	var facing: Vector3 = _flat_dir(slot.dir, Vector3.FORWARD)
+	var raw: float = float(combat.profile.damage[0]) * Rules.shadow_pct(level)
+	if circular:
+		slot.dir = facing
+		_emit("shadow", origin, facing, radius, 0.30)
+		_shadow_area_hit(combat, crowd, slot, origin, facing, radius, raw, rank_echo, true)
+		return true
+	facing = _flat_dir(crowd.positions[target] - origin, facing)
+	slot.dir = facing
+	_emit("shadow", origin, facing, radius, 0.30)
+	if level >= 4:
+		_shadow_area_hit(combat, crowd, slot, origin, facing, radius, raw, rank_echo, false)
+	else:
+		_shadow_hit(combat, crowd, slot, target, facing, raw, rank_echo)
+	return true
 
-	var was_first: bool = _shadow_attacks == 0
-	_shadow_attacks += 1
-	var ranks: PackedInt32Array = lab.ranks
-	if was_first and int(ranks[Rules.SK_DELAYED]) > 0:
-		var base: float = float(profile.damage[0])
-		_delayed.append({
-			"due": _time + Rules.DELAYED_DELAY,
-			"origin": origin,
-			"dir": dir,
-			"radius": Rules.DELAYED_RADIUS,
-			"arc": DELAYED_ARC_DEG,
-			"raw": base * Rules.delayed_pct(int(ranks[Rules.SK_DELAYED])),
-		})
 
-	var edge: float = cos(deg_to_rad(arc_deg * 0.5))
-	var rank_echo: int = int(ranks[Rules.SK_ECHO])
-	for i in crowd.positions.size():
+func _nearest_reachable(combat, crowd, origin: Vector3, radius: float) -> int:
+	var best: int = -1
+	var best_dist: float = INF
+	for i in int(crowd.positions.size()):
 		if int(crowd.alive[i]) == 0:
 			continue
 		var pos: Vector3 = crowd.positions[i]
-		var offset: Vector3 = pos - origin
-		offset.y = 0.0
-		var dist: float = offset.length()
+		var dx: float = pos.x - origin.x
+		var dz: float = pos.z - origin.z
 		var body: float = 0.38 if int(crowd.heavy[i]) != 0 else 0.33
-		if dist > reach + body:
+		var reach: float = radius + body
+		var d2: float = dx * dx + dz * dz
+		if d2 > reach * reach or d2 >= best_dist:
 			continue
-		var hit_dir: Vector3 = dir
-		if dist > 0.0001:
-			hit_dir = offset / dist
-			if dir.dot(hit_dir) < edge - 0.0001:
+		if not combat._clear_path(origin, pos):
+			continue
+		best_dist = d2
+		best = i
+	return best
+
+
+func _shadow_area_hit(combat, crowd, slot: ShadowSlot, origin: Vector3, facing: Vector3, radius: float, raw: float, rank_echo: int, circular: bool) -> void:
+	for i in int(crowd.positions.size()):
+		if int(crowd.alive[i]) == 0:
+			continue
+		var pos: Vector3 = crowd.positions[i]
+		var dx: float = pos.x - origin.x
+		var dz: float = pos.z - origin.z
+		var body: float = 0.38 if int(crowd.heavy[i]) != 0 else 0.33
+		var reach: float = radius + body
+		var d2: float = dx * dx + dz * dz
+		if d2 > reach * reach:
+			continue
+		if not circular and d2 > 0.00000001:
+			var inv: float = 1.0 / sqrt(d2)
+			if facing.x * dx * inv + facing.z * dz * inv < SHADOW_WIDE_DOT - 0.0001:
 				continue
 		if not combat._clear_path(origin, pos):
 			continue
-		_apply_hit(combat, i, hit_dir, raw, push)
-		if combo == 2 and not power and rank_echo > 0 and int(crowd.alive[i]) != 0:
-			_echoes.append({
-				"due": _time + Rules.ECHO_DELAY,
-				"slot": i,
-				"life": _life_at(crowd, i),
-				"dir": hit_dir,
-				"raw": raw * Rules.echo_pct(rank_echo),
-			})
+		var offset: Vector3 = pos - origin
+		var hit_dir: Vector3 = _flat_dir(offset, facing)
+		_shadow_hit(combat, crowd, slot, i, hit_dir, raw, rank_echo)
+
+
+func _shadow_hit(combat, crowd, slot: ShadowSlot, target: int, direction: Vector3, raw: float, rank_echo: int) -> void:
+	if int(crowd.alive[target]) == 0:
+		return
+	_apply_hit(combat, target, direction, raw, SHADOW_PUSH)
+	if slot.combo == 2 and rank_echo > 0 and int(crowd.alive[target]) != 0:
+		_echoes.append({
+			"due": _time + Rules.ECHO_DELAY,
+			"slot": target,
+			"life": _life_at(crowd, target),
+			"dir": direction,
+			"raw": raw * Rules.echo_pct(rank_echo),
+		})

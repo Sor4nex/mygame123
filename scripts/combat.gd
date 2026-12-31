@@ -7,6 +7,7 @@ const MELEE_HEIGHT := 1.12
 const BONUS_MASK := 1 << 3
 const ELITE_EXPLOSIVE_MULT := 0.14
 const T := preload("res://scripts/tuning.gd")
+const Rules := preload("res://scripts/dojo_rules.gd")
 const AttackProfile := preload("res://scripts/attack_profile.gd")
 signal wounded(at: Vector3, direction: Vector3, attack: int)
 signal killed(at: Vector3, direction: Vector3, charged: bool, attack: int, heavy: bool)
@@ -119,6 +120,13 @@ func strike(at: Vector3, direction: Vector3, power: bool) -> bool:
 func circle(at: Vector3, slam: bool, look := Vector3.FORWARD) -> bool:
 	if swing >= 0.0 or (not slam and (ring_cd > 0.0 or cooldown > 0.0)):
 		return false
+	var dojo_battle: Variant = null
+	var has_dojo_battle: bool = false
+	if dojo != null:
+		dojo_battle = dojo.battle
+		has_dojo_battle = dojo_battle != null
+	if slam and has_dojo_battle and not bool(dojo_battle.can_slam(dojo)):
+		return false
 	_begin()
 	if not slam:
 		ring_cd = T.RING_CD
@@ -130,16 +138,13 @@ func circle(at: Vector3, slam: bool, look := Vector3.FORWARD) -> bool:
 		cooldown = T.SPIN_TIME
 	else:
 		cooldown = 0.28
-	var dojo_battle: Variant = null
-	var has_dojo_battle: bool = false
-	if dojo != null:
-		dojo_battle = dojo.battle
-		has_dojo_battle = dojo_battle != null
 	var radius: float = T.SLAM_RADIUS if slam else T.RING_RADIUS
 	if not has_dojo_battle:
 		radius *= reach_scale
 	elif slam:
 		radius = float(dojo_battle.slam_radius(dojo, radius))
+	else:
+		radius += Rules.area_bonus(int(dojo.ranks[Rules.SK_CIRCLE]))
 	_expires = -1.0
 	radial.emit(at, radius, slam)
 	if has_dojo_battle:

@@ -437,12 +437,25 @@ func _handle_key(event: InputEventKey, lab: Variant, menu: String) -> void:
 			_escape(lab)
 		return
 	if menu == "all":
-		if key == KEY_1 or key == KEY_2 or key == KEY_3 or key == KEY_4 or key == KEY_5 or key == KEY_6 or key == KEY_7 or key == KEY_8:
-			_take_skill(key - KEY_1, lab)
+		var skill_index: int = _skill_key_index(key)
+		if skill_index >= 0:
+			_take_skill(skill_index, lab)
 		elif confirm or key == KEY_TAB:
 			_request_resume(lab)
 		elif key == KEY_ESCAPE:
 			_escape(lab)
+
+
+func _skill_key_index(key: int) -> int:
+	if key >= KEY_1 and key <= KEY_9:
+		return key - KEY_1
+	if key == KEY_0:
+		return 9
+	if key == KEY_MINUS:
+		return 10
+	if key == KEY_EQUAL:
+		return 11
+	return -1
 
 
 func _escape(lab: Variant) -> void:
@@ -634,8 +647,13 @@ func _set_level(lab: Variant, target: int) -> void:
 		return
 	lab.level = target
 	_post_build_reset(lab)
-	if int(lab.spec) == 0:
+	var spec: int = int(lab.spec)
+	if spec == 0:
 		_set_notice("Уровень героя: %d · сила волны %d%%" % [target, Cards.wave_percent(target)])
+	elif spec == 2:
+		_set_notice("Уровень героя: %d · урон Обвала %s" % [target, Cards.rush_slam_mult_text(target)])
+	elif spec == 3:
+		_set_notice("Уровень героя: %d · теней %d" % [target, Cards.shadow_cap(target)])
 	else:
 		_set_notice("Уровень героя: %d" % target)
 
@@ -728,9 +746,9 @@ func _build_layout(lab: Variant) -> Dictionary:
 		var grid: Rect2 = Rect2(80.0, 160.0, 1024.0, 444.0)
 		var gap: float = 14.0
 		var grid_w: float = (grid.size.x - gap * 3.0) / 4.0
-		var grid_h: float = (grid.size.y - gap) / 2.0
+		var grid_h: float = (grid.size.y - gap * 2.0) / 3.0
 		var grid_cards: Array[Rect2] = []
-		for i in 8:
+		for i in Cards.SKILL_COUNT:
 			var col: int = i % 4
 			var row: int = i >> 2
 			grid_cards.append(Rect2(grid.position.x + float(col) * (grid_w + gap),
@@ -1055,7 +1073,7 @@ func _draw_header(lab: Variant, menu: String) -> void:
 			subtitle = "Каждое повышение — выбор из трёх карт. Новая карта занимает слот, повторная повышает ранг."
 	else:
 		title = "ВСЕ НАВЫКИ"
-		subtitle = "Свободный выбор из восьми навыков для проверки сборки. Пять слотов, повторы повышают ранг."
+		subtitle = "Свободный выбор из %d навыков для проверки сборки. Пять слотов, повторы повышают ранг." % Cards.SKILL_COUNT
 	draw_string_outline(_display, Vector2(80.0, 105.0), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 45, 6, Color(0.02, 0.04, 0.07, 0.65))
 	draw_string(_display, Vector2(80.0, 105.0), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 45, GOLD_LIGHT)
 	draw_string(_body, Vector2(82.0, 132.0), subtitle, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(DUST.r, DUST.g, DUST.b, 0.92))
@@ -1171,7 +1189,7 @@ func _draw_spec_feature_panel(rect: Rect2, id: int, accent: Color, level: int, h
 			draw_string(_bold, Vector2(cell.position.x, cell.position.y + 41.0), "%d%%" % Cards.wave_percent_at(i), HORIZONTAL_ALIGNMENT_CENTER, cell_w, 19 if active else 18, value_color)
 	else:
 		var titles: PackedStringArray = Cards.spec_tile_titles(id)
-		var values: PackedStringArray = Cards.spec_tile_values(id)
+		var values: PackedStringArray = Cards.spec_tile_values(id, level)
 		var gap2: float = 8.0
 		var tile_w: float = (inner_w - gap2 * 2.0) / 3.0
 		for i in 3:
@@ -1294,8 +1312,13 @@ func _draw_offer_card(rect: Rect2, id: int, rank: int, spec: int, used: int, off
 	draw_line(Vector2(inner_x, y + 102.0), Vector2(inner_x + inner_w, y + 102.0), Color(LINE.r, LINE.g, LINE.b, 0.55), 1.0, true)
 	draw_line(Vector2(inner_x, y + 102.0), Vector2(inner_x + 46.0 + 24.0 * e, y + 102.0), Color(accent.r, accent.g, accent.b, 0.78), 1.6, true)
 	Cards.draw_tracked(self, _bold, Vector2(inner_x, y + 124.0), "ОБЩИЙ ЭФФЕКТ", 10, Color(accent.r, accent.g, accent.b, 0.84), 1.35)
-	var general_lines: PackedStringArray = Cards.wrap_lines(_body, Cards.skill_general(id), inner_w, 15)
-	Cards.draw_lines(self, _body, general_lines, Vector2(inner_x, y + 145.0), 15, 20.0, Color(0.88, 0.91, 0.94, 0.93))
+	var general_px: int = 15
+	var general_lines: PackedStringArray = Cards.wrap_lines(_body, Cards.skill_general(id), inner_w, general_px)
+	while general_lines.size() > 2 and general_px > 11:
+		general_px -= 1
+		general_lines = Cards.wrap_lines(_body, Cards.skill_general(id), inner_w, general_px)
+	var general_lh: float = maxf(16.0, float(general_px) * 1.30)
+	Cards.draw_lines(self, _body, general_lines, Vector2(inner_x, y + 145.0), general_px, general_lh, Color(0.88, 0.91, 0.94, 0.93))
 
 	# Growth panel.
 	var grow_rect: Rect2 = Rect2(inner_x, y + 177.0, inner_w, 85.0)
@@ -1330,7 +1353,7 @@ func _draw_offer_card(rect: Rect2, id: int, rank: int, spec: int, used: int, off
 		cursor += 34.0
 		draw_string(_bold, Vector2(cursor, baseline), next_text, HORIZONTAL_ALIGNMENT_LEFT, -1, big_px, accent.lerp(IVORY, 0.12 + 0.18 * e))
 	var after_rank: int = rank + 1 if rank > 0 else 1
-	var note_text: String = Cards.skill_note(id, after_rank)
+	var note_text: String = Cards.skill_note(id, after_rank, spec)
 	var note_px: int = Cards.fit_size(_body, note_text, grow_rect.size.x - 32.0, 13, 11)
 	draw_string(_body, Vector2(gx, gy + 73.0), note_text, HORIZONTAL_ALIGNMENT_LEFT, -1, note_px, Color(MUTED.r, MUTED.g, MUTED.b, 0.98))
 
@@ -1434,7 +1457,9 @@ func _draw_grid_card(id: int, rect: Rect2, rank: int, used: int, hover: float) -
 	var w: float = r.size.x
 	var h: float = r.size.y
 	var dim: float = 0.58 if disabled else 1.0
-	Cards.draw_emblem_badge(self, school, Vector2(x + 27.0, y + 27.0), 12.0, accent.lerp(Color(0.45, 0.52, 0.60), 0.55) if disabled else accent, GOLD_BRIGHT, e if not disabled else 0.0)
+	var glyph_accent: Color = accent.lerp(Color(0.45, 0.52, 0.60), 0.55) if disabled else accent
+	var glyph_radius: float = 14.5 * (1.0 + 0.05 * e) if not disabled else 14.5
+	Cards.draw_glyph_badge(self, id, Vector2(x + 29.0, y + 28.0), glyph_radius, glyph_accent, e if not disabled else 0.0)
 	var school_label: String = _school_short_caps(school)
 	var badge_text: String = ""
 	if learned:
@@ -1443,35 +1468,32 @@ func _draw_grid_card(id: int, rect: Rect2, rank: int, used: int, hover: float) -
 		badge_text = "НЕТ СЛОТА"
 	else:
 		badge_text = "НОВЫЙ"
-	var badge_w: float = Cards.tracked_width(_bold, badge_text, 9, 1.15) + 18.0
-	var badge_rect: Rect2 = Rect2(x + w - 12.0 - badge_w, y + 15.0, badge_w, 23.0)
-	var label_left: float = x + 46.0
-	var label_max: float = badge_rect.position.x - label_left - 8.0
-	var label_px: int = 10
-	var label_tracking: float = 1.25
-	while label_px > 8 and Cards.tracked_width(_bold, school_label, label_px, label_tracking) > label_max:
+	var badge_w: float = Cards.tracked_width(_bold, badge_text, 9, 1.1) + 16.0
+	var badge_rect: Rect2 = Rect2(x + w - 10.0 - badge_w, y + 13.0, badge_w, 22.0)
+	var label_left: float = x + 48.0
+	var label_max: float = maxf(20.0, badge_rect.position.x - label_left - 6.0)
+	var label_px: int = 9
+	var label_tracking: float = 1.15
+	while label_px > 7 and Cards.tracked_width(_bold, school_label, label_px, label_tracking) > label_max:
 		label_px -= 1
 	if Cards.tracked_width(_bold, school_label, label_px, label_tracking) > label_max:
-		label_tracking = 0.5
-	Cards.draw_tracked(self, _bold, Vector2(label_left, y + 31.0), school_label, label_px, Color(accent.r, accent.g, accent.b, 0.86 * dim), label_tracking)
+		label_tracking = 0.4
+	Cards.draw_tracked(self, _bold, Vector2(label_left, y + 32.0), school_label, label_px, Color(accent.r, accent.g, accent.b, 0.86 * dim), label_tracking)
 	if learned:
 		_box(badge_rect, Color(accent.r, accent.g, accent.b, 0.16), Color(accent.r, accent.g, accent.b, 0.58), 1, 11)
-		Cards.draw_tracked(self, _bold, Vector2(badge_rect.position.x, badge_rect.position.y + 15.5), badge_text, 9, accent.lerp(IVORY, 0.25), 1.15, HORIZONTAL_ALIGNMENT_CENTER, badge_w)
+		Cards.draw_tracked(self, _bold, Vector2(badge_rect.position.x, badge_rect.position.y + 15.0), badge_text, 9, accent.lerp(IVORY, 0.25), 1.1, HORIZONTAL_ALIGNMENT_CENTER, badge_w)
 	elif disabled:
 		_box(badge_rect, Color(0.04, 0.06, 0.085, 0.60), Color(LINE.r, LINE.g, LINE.b, 0.65), 1, 11)
-		Cards.draw_tracked(self, _bold, Vector2(badge_rect.position.x, badge_rect.position.y + 15.5), badge_text, 9, Color(MUTED.r, MUTED.g, MUTED.b, 0.90), 1.15, HORIZONTAL_ALIGNMENT_CENTER, badge_w)
+		Cards.draw_tracked(self, _bold, Vector2(badge_rect.position.x, badge_rect.position.y + 15.0), badge_text, 9, Color(MUTED.r, MUTED.g, MUTED.b, 0.90), 1.1, HORIZONTAL_ALIGNMENT_CENTER, badge_w)
 	else:
 		_box(badge_rect, Color(accent.r, accent.g, accent.b, 0.07), Color(accent.r, accent.g, accent.b, 0.26), 1, 11)
-		Cards.draw_tracked(self, _bold, Vector2(badge_rect.position.x, badge_rect.position.y + 15.5), badge_text, 9, Color(accent.r, accent.g, accent.b, 0.85), 1.15, HORIZONTAL_ALIGNMENT_CENTER, badge_w)
-	var glyph_accent: Color = accent.lerp(Color(0.45, 0.52, 0.60), 0.55) if disabled else accent
-	var glyph_radius: float = 29.0 * (1.0 + 0.045 * e) if not disabled else 29.0
-	Cards.draw_glyph_badge(self, id, Vector2(x + w * 0.5, y + 81.0), glyph_radius, glyph_accent, e if not disabled else 0.0)
-	var title_px: int = Cards.fit_size(_display, Cards.skill_name(id), w - 26.0, 21, 17)
-	draw_string(_display, Vector2(x + 13.0, y + 135.0), Cards.skill_name(id), HORIZONTAL_ALIGNMENT_CENTER, w - 26.0, title_px, Color(IVORY.r, IVORY.g, IVORY.b, dim))
+		Cards.draw_tracked(self, _bold, Vector2(badge_rect.position.x, badge_rect.position.y + 15.0), badge_text, 9, Color(accent.r, accent.g, accent.b, 0.85), 1.1, HORIZONTAL_ALIGNMENT_CENTER, badge_w)
+	var title_px: int = Cards.fit_size(_display, Cards.skill_name(id), w - 20.0, 20, 15)
+	draw_string(_display, Vector2(x + 10.0, y + 65.0), Cards.skill_name(id), HORIZONTAL_ALIGNMENT_CENTER, w - 20.0, title_px, Color(IVORY.r, IVORY.g, IVORY.b, dim))
 	var short_text: String = Cards.skill_short(id)
-	var short_px: int = Cards.fit_size(_body, short_text, w - 26.0, 13, 11)
-	draw_string(_body, Vector2(x + 13.0, y + 155.0), short_text, HORIZONTAL_ALIGNMENT_CENTER, w - 26.0, short_px, Color(DUST.r, DUST.g, DUST.b, 0.84 * dim))
-	var strip: Rect2 = Rect2(x + 12.0, y + 170.0, w - 24.0, 32.0)
+	var short_px: int = Cards.fit_size(_body, short_text, w - 20.0, 12, 10)
+	draw_string(_body, Vector2(x + 10.0, y + 84.0), short_text, HORIZONTAL_ALIGNMENT_CENTER, w - 20.0, short_px, Color(DUST.r, DUST.g, DUST.b, 0.84 * dim))
+	var strip: Rect2 = Rect2(x + 10.0, y + h - 39.0, w - 20.0, 30.0)
 	if learned:
 		_box(strip, Color(accent.r, accent.g, accent.b, 0.085 + 0.04 * e), Color(accent.r, accent.g, accent.b, 0.22 + 0.18 * e), 1, 8)
 	elif disabled:
@@ -1479,7 +1501,7 @@ func _draw_grid_card(id: int, rect: Rect2, rank: int, used: int, hover: float) -
 	else:
 		_box(strip, Color(accent.r, accent.g, accent.b, 0.045 + 0.03 * e), Color(accent.r, accent.g, accent.b, 0.16 + 0.15 * e), 1, 8)
 	var stat_text: String = "Свободных слотов нет" if disabled else "%s  %s" % [Cards.skill_compact(id), Cards.skill_grid_pair(id, rank)]
-	var stat_px: int = Cards.fit_size(_semi, stat_text, strip.size.x - 16.0, 13, 10)
+	var stat_px: int = Cards.fit_size(_semi, stat_text, strip.size.x - 14.0, 12, 9)
 	var stat_color: Color
 	if disabled:
 		stat_color = Color(MUTED.r, MUTED.g, MUTED.b, 0.82)
@@ -1487,7 +1509,7 @@ func _draw_grid_card(id: int, rect: Rect2, rank: int, used: int, hover: float) -
 		stat_color = accent.lerp(IVORY, 0.22 + 0.12 * e)
 	else:
 		stat_color = Color(DUST.r, DUST.g, DUST.b, 0.88)
-	draw_string(_semi, Vector2(strip.position.x, strip.position.y + 21.0), stat_text, HORIZONTAL_ALIGNMENT_CENTER, strip.size.x, stat_px, stat_color)
+	draw_string(_semi, Vector2(strip.position.x, strip.position.y + 20.0), stat_text, HORIZONTAL_ALIGNMENT_CENTER, strip.size.x, stat_px, stat_color)
 
 
 func _draw_detail_panel(rect: Rect2, id: int, ranks: PackedInt32Array, used: int, spec: int) -> void:
@@ -1525,24 +1547,52 @@ func _draw_detail_panel(rect: Rect2, id: int, ranks: PackedInt32Array, used: int
 	draw_line(Vector2(r.position.x + 20.0, r.position.y + 101.0), Vector2(r.position.x + r.size.x - 20.0, r.position.y + 101.0), Color(LINE.r, LINE.g, LINE.b, 0.52), 1.0, true)
 	var ix: float = r.position.x + 20.0
 	var iw: float = r.size.x - 40.0
-	var ycur: float = r.position.y + 125.0
+	var ycur: float = r.position.y + 123.0
+	var bottom_limit: float = r.position.y + r.size.y - 52.0
+	var general_px: int = 15
+	var general_lines: PackedStringArray = Cards.wrap_lines(_body, Cards.skill_general(id), iw, general_px)
+	while general_lines.size() > 3 and general_px > 12:
+		general_px -= 1
+		general_lines = Cards.wrap_lines(_body, Cards.skill_general(id), iw, general_px)
+	var general_lh: float = float(general_px) * 1.32
+	var after_rank: int = rank + 1 if rank > 0 else 1
+	var note_text: String = Cards.skill_note(id, after_rank, spec)
+	var note_px: int = 13
+	var note_lines: PackedStringArray = Cards.wrap_lines(_body, note_text, iw, note_px)
+	while note_lines.size() > 2 and note_px > 11:
+		note_px -= 1
+		note_lines = Cards.wrap_lines(_body, note_text, iw, note_px)
+	var note_lh: float = float(note_px) * 1.30
+	var bonus_text: String = Cards.skill_bonus_text(id, spec, rank)
+	var bonus_px: int = 14
+	var bonus_lines: PackedStringArray = Cards.wrap_lines(_body, bonus_text, iw, bonus_px)
+	while bonus_lines.size() > 4 and bonus_px > 11:
+		bonus_px -= 1
+		bonus_lines = Cards.wrap_lines(_body, bonus_text, iw, bonus_px)
+	var bonus_lh: float = float(bonus_px) * 1.32
+	var general_end_est: float = ycur + 18.0 + general_lh * float(general_lines.size())
+	var growth_y_est: float = general_end_est + 7.0
+	var note_end_est: float = growth_y_est + 45.0 + note_lh * float(note_lines.size())
+	var bonus_y_est: float = note_end_est + 8.0
+	var bonus_end_est: float = bonus_y_est + 39.0 + bonus_lh * float(bonus_lines.size())
+	while bonus_end_est > bottom_limit and bonus_px > 10:
+		bonus_px -= 1
+		bonus_lines = Cards.wrap_lines(_body, bonus_text, iw, bonus_px)
+		bonus_lh = float(bonus_px) * 1.32
+		bonus_end_est = bonus_y_est + 39.0 + bonus_lh * float(bonus_lines.size())
 	Cards.draw_tracked(self, _bold, Vector2(ix, ycur), "ОБЩИЙ ЭФФЕКТ", 10, Color(accent.r, accent.g, accent.b, 0.84), 1.35)
-	var general_lines: PackedStringArray = Cards.wrap_lines(_body, Cards.skill_general(id), iw, 15)
-	var general_end: float = Cards.draw_lines(self, _body, general_lines, Vector2(ix, ycur + 19.0), 15, 20.0, Color(0.88, 0.91, 0.94, 0.93))
-	ycur = general_end + 9.0
+	var general_end: float = Cards.draw_lines(self, _body, general_lines, Vector2(ix, ycur + 18.0), general_px, general_lh, Color(0.88, 0.91, 0.94, 0.93))
+	ycur = general_end + 7.0
 	Cards.draw_tracked(self, _bold, Vector2(ix, ycur), "РОСТ ЗА РАНГ" if rank > 0 else "ПЕРВЫЙ РАНГ", 10, Color(accent.r, accent.g, accent.b, 0.84), 1.35)
 	var big_text: String = ""
 	if rank <= 0:
 		big_text = Cards.skill_value_text(id, 1)
 	else:
 		big_text = "%s → %s" % [Cards.skill_value_text(id, rank), Cards.skill_value_text(id, rank + 1)]
-	var big_px: int = Cards.fit_size(_bold, big_text, iw, 24, 17)
-	draw_string(_bold, Vector2(ix, ycur + 28.0), big_text, HORIZONTAL_ALIGNMENT_LEFT, -1, big_px, accent.lerp(IVORY, 0.16))
-	var after_rank: int = rank + 1 if rank > 0 else 1
-	var note_text: String = Cards.skill_note(id, after_rank)
-	var note_lines: PackedStringArray = Cards.wrap_lines(_body, note_text, iw, 13)
-	var note_end: float = Cards.draw_lines(self, _body, note_lines, Vector2(ix, ycur + 48.0), 13, 17.0, Color(DUST.r, DUST.g, DUST.b, 0.86))
-	ycur = note_end + 9.0
+	var big_px: int = Cards.fit_size(_bold, big_text, iw, 24, 16)
+	draw_string(_bold, Vector2(ix, ycur + 27.0), big_text, HORIZONTAL_ALIGNMENT_LEFT, -1, big_px, accent.lerp(IVORY, 0.16))
+	var note_end: float = Cards.draw_lines(self, _body, note_lines, Vector2(ix, ycur + 45.0), note_px, note_lh, Color(DUST.r, DUST.g, DUST.b, 0.86))
+	ycur = note_end + 8.0
 	var active: bool = spec == school
 	Cards.draw_tracked(self, _bold, Vector2(ix, ycur), "БОНУС ШКОЛЫ", 10, Color(accent.r, accent.g, accent.b, 0.84), 1.35)
 	var status_bonus: String = "АКТИВЕН" if active else "НЕАКТИВЕН"
@@ -1555,15 +1605,9 @@ func _draw_detail_panel(rect: Rect2, id: int, ranks: PackedInt32Array, used: int
 		_box(status_bonus_rect, Color(0.04, 0.06, 0.085, 0.60), Color(LINE.r, LINE.g, LINE.b, 0.70), 1, 10)
 		Cards.draw_tracked(self, _bold, Vector2(status_bonus_rect.position.x, status_bonus_rect.position.y + 13.5), status_bonus, 9, Color(MUTED.r, MUTED.g, MUTED.b, 0.92), 1.1, HORIZONTAL_ALIGNMENT_CENTER, status_bonus_w)
 	var school_color: Color = accent.lerp(IVORY, 0.15) if active else Color(DUST.r, DUST.g, DUST.b, 0.85)
-	draw_string(_semi, Vector2(ix, ycur + 20.0), Cards.spec_name(school), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, school_color)
-	var bonus_text: String = Cards.skill_bonus_text(id, spec, rank)
-	var bonus_px: int = 14
-	var bonus_lines: PackedStringArray = Cards.wrap_lines(_body, bonus_text, iw, bonus_px)
-	while bonus_lines.size() > 3 and bonus_px > 11:
-		bonus_px -= 1
-		bonus_lines = Cards.wrap_lines(_body, bonus_text, iw, bonus_px)
+	draw_string(_semi, Vector2(ix, ycur + 19.0), Cards.spec_name(school), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, school_color)
 	var bonus_color: Color = Color(0.88, 0.91, 0.94, 0.92) if active else Color(0.64, 0.71, 0.78, 0.86)
-	Cards.draw_lines(self, _body, bonus_lines, Vector2(ix, ycur + 42.0), bonus_px, 18.5, bonus_color)
+	Cards.draw_lines(self, _body, bonus_lines, Vector2(ix, ycur + 39.0), bonus_px, bonus_lh, bonus_color)
 	draw_line(Vector2(ix, r.position.y + r.size.y - 46.0), Vector2(ix + iw, r.position.y + r.size.y - 46.0), Color(LINE.r, LINE.g, LINE.b, 0.42), 1.0, true)
 	var hint_text: String = ""
 	if disabled:
@@ -1592,9 +1636,14 @@ func _draw_controls(lab: Variant, layout: Dictionary, menu: String, ranks: Packe
 	# Column A: arena parameters.
 	Cards.draw_tracked(self, _bold, Vector2(104.0, y0 + 31.0), "ПОЛИГОН", 10, Color(GOLD.r, GOLD.g, GOLD.b, 0.86), 1.7)
 	var level: int = int(lab.level)
+	var level_spec: int = int(lab.spec)
 	var level_readout: String = "Ур. %d" % level
-	if int(lab.spec) == 0:
+	if level_spec == 0:
 		level_readout = "Ур. %d · волна %d%%" % [level, Cards.wave_percent(level)]
+	elif level_spec == 2:
+		level_readout = "Ур. %d · Обвал %s" % [level, Cards.rush_slam_mult_text(level)]
+	elif level_spec == 3:
+		level_readout = "Ур. %d · теней %d" % [level, Cards.shadow_cap(level)]
 	draw_string(_body, Vector2(104.0, y0 + 57.0), "Уровень героя", HORIZONTAL_ALIGNMENT_LEFT, -1, 15, IVORY)
 	draw_string(_semi, Vector2(104.0, y0 + 57.0), level_readout, HORIZONTAL_ALIGNMENT_RIGHT, 450.0, 13, Color(DUST.r, DUST.g, DUST.b, 0.92))
 	var level_rects: Array = controls["level"]
@@ -1652,7 +1701,7 @@ func _draw_controls(lab: Variant, layout: Dictionary, menu: String, ranks: Packe
 	if menu == "skills":
 		line2 = "1–3 — выбрать карту  ·  изменения сразу применяются к бою"
 	else:
-		line2 = "1–8 — взять или улучшить навык  ·  клик по карте работает повторно"
+		line2 = "1–9, 0, −, = — взять или улучшить  ·  клик по карте работает повторно"
 	var line1_color: Color = Color(DUST.r, DUST.g, DUST.b, 0.80)
 	var line2_color: Color = Color(MUTED.r, MUTED.g, MUTED.b, 0.92)
 	var line2_font: Font = _body

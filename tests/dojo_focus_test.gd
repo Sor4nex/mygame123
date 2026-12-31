@@ -130,7 +130,10 @@ func _test_grunt_only() -> void:
 		"grunt-only hit keeps existing focus and deals normal damage")
 	_check_badge(main, 1.0, "grunt-only hit keeps x1.0 badge on the main captain and none on the ordinary target")
 	_advance(0.35)
-	_advance(1.4)
+	_advance(4.2)
+	_check(int(battle.focus) == main and int(battle.stacks) == 0,
+		"grunt-only hits keep focus just before five seconds")
+	_advance(0.2)
 	_check(int(battle.focus) == -1 and int(battle.stacks) == 0,
 		"grunt-only hits do not refresh the existing focus timeout")
 
@@ -164,12 +167,12 @@ func _test_switch_and_timeout() -> void:
 		"switching captains clears bonus and lands x1.0")
 	_check_badge(b, 1.0, "focus badge moves to the new captain only")
 	_advance(0.35)
-	_advance(1.55)
+	_advance(4.55)
 	_check(int(battle.focus) == b and int(battle.stacks) == 0,
-		"focus persists just before two seconds")
+		"focus persists just before five seconds")
 	_advance(0.2)
 	_check(int(battle.focus) == -1 and int(battle.stacks) == 0,
-		"focus expires after two seconds")
+		"focus expires after five seconds")
 	var before_b2: int = int(h.health[b])
 	var reset_ok: bool = _strike(dir_b) and before_b2 - int(h.health[b]) == COMBO_DAMAGE[0]
 	_check(reset_ok and int(battle.focus) == b and int(battle.stacks) == 0,
@@ -254,7 +257,7 @@ func _test_other_specs() -> void:
 func _setup(spec_id: int, skills: Array[int]) -> void:
 	var lab: Variant = _game.lab
 	var showcase: Variant = _game.showcase
-	var ranks: PackedInt32Array = PackedInt32Array([0, 0, 0, 0, 0, 0, 0, 0])
+	var ranks: PackedInt32Array = PackedInt32Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
 	for skill in skills:
 		ranks[skill] = 1
 	lab.ranks = ranks

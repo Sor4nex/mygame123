@@ -3,11 +3,14 @@ extends Node3D
 const Land := preload("res://scripts/terrain.gd")
 
 const T := preload("res://scripts/tuning.gd")
+const Rules := preload("res://scripts/dojo_rules.gd")
 const Combat := preload("res://scripts/combat.gd")
 const AttackProfile := preload("res://scripts/attack_profile.gd")
 const Showcase := preload("res://scripts/showcase.gd")
 const WaveRun := preload("res://scripts/wave_run.gd")
 const Progress := preload("res://scripts/run_progress.gd")
+const DASH_MAX_STEP := 0.20
+const RUSH_GUARD_TIME := 0.5
 var run_enabled := true
 var showcase = null
 var builds = null
@@ -59,6 +62,8 @@ var _next_soul_sound := 0
 var _last_shaken := -1
 var _queued_aim := Vector3.ZERO
 var _queued_power := false
+var held_attack: bool = false
+var rush_guard: float = 0.0
 
 func _ready() -> void:
 	if is_guest_actor:
@@ -233,7 +238,21 @@ func can_spin() -> bool:
 	return lab != null or showcase == null or showcase.stage >= 1
 
 func can_slam() -> bool:
-	return lab != null or showcase == null or showcase.stage >= 2
+	if lab != null:
+		var battle: Variant = lab.battle
+		return battle != null and bool(battle.can_slam(lab))
+	return showcase == null or showcase.stage >= 2
+
+func _dash_time() -> float:
+	return Rules.DASH_TIME if lab != null else T.DASH_TIME
+
+func _dash_speed_scale() -> float:
+	return T.DASH_TIME / maxf(0.001, _dash_time())
+
+func _dash_cooldown() -> float:
+	if lab != null:
+		return Rules.dash_cd(int(lab.spec))
+	return T.DASH_CD
 
 func _reset_actor() -> void:
 	rig.orbit(false)
@@ -260,6 +279,8 @@ func _reset_actor() -> void:
 	_last_shaken = -1
 	_queued_aim = Vector3.ZERO
 	_queued_power = false
+	held_attack = false
+	rush_guard = 0.0
 	hp = T.HP
 	hero.show()
 	suspended = false
@@ -393,20 +414,29 @@ func _radial(at: Vector3, radius: float, slam: bool) -> void:
 	audio.play("land" if slam else "vortex", 0.86 if slam else 1.0)
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_APPLICATION_FOCUS_OUT and is_node_ready() and not _test:
-		rig.orbit(false)
-		suspended = started and hp > 0 and net.mode == "offline"
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		held_attack = false
+		if is_node_ready() and not _test:
+			rig.orbit(false)
+			suspended = started and hp > 0 and net.mode == "offline"
 
 func _net_effect(kind: int, at: Vector3, dir := Vector3.ZERO, value := 0.0) -> void:
 	if net and (net.has_guest() or (net.dedicated and net.first_id != 0)):
 		net.queue_effect(-kind if is_guest_actor else kind, at, dir, value)
 
 func _input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		var release: InputEventMouseButton = event as InputEventMouseButton
+		if release.button_index == MOUSE_BUTTON_LEFT and not release.pressed:
+			held_attack = false
 	if lab != null and dojo_ui != null:
 		var handled: bool = bool(dojo_ui.handle(event))
 		if handled:
+			if lab != null and String(lab.menu) != "":
+				held_attack = false
 			return
 	if lab != null and String(lab.menu) != "":
+		held_attack = false
 		_queued_aim = Vector3.ZERO
 		_queued_power = false
 		return
@@ -416,8 +446,11 @@ func _input(event: InputEvent) -> void:
 			(event.physical_keycode == KEY_F3 and showcase == null)
 			or (online_menu.opened and event.physical_keycode == KEY_ESCAPE)):
 		online_menu.toggle()
+		if online_menu.opened:
+			held_attack = false
 		return
 	if online_menu and online_menu.opened:
+		held_attack = false
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.physical_keycode:
@@ -472,6 +505,7 @@ func _input(event: InputEvent) -> void:
 			KEY_M:
 				audio.muted = not audio.muted
 			KEY_ESCAPE:
+				held_attack = false
 				rig.orbit(false)
 				if net.mode != "offline":
 					online_menu.toggle()
@@ -502,6 +536,8 @@ func _input(event: InputEvent) -> void:
 						var point: Vector3 = Land.cursor(rig.global_position, rig.project_ray_normal(event.position))
 						point.y = 0.0
 						lab.aim_point = point
+					if lab != null and event.button_index == MOUSE_BUTTON_LEFT:
+						held_attack = true
 					_dispatch_action(2 if event.button_index == MOUSE_BUTTON_RIGHT else 1)
 	if event is InputEventMouseMotion and rig.rotating:
 		rig.drag(event.relative)
@@ -564,10 +600,13 @@ func jump() -> void:
 	audio.play("wind", 1.65)
 
 func _dash_speed_at(elapsed: float) -> float:
-	return lerpf(T.DASH_SPEED, T.DASH_END_SPEED, clampf(elapsed / T.DASH_TIME, 0.0, 1.0))
+	var total: float = _dash_time()
+	var p: float = clampf(elapsed / total, 0.0, 1.0)
+	return lerpf(T.DASH_SPEED, T.DASH_END_SPEED, p) * _dash_speed_scale()
 
 func _dash_travel(t: float) -> float:
-	var p := clampf(t / T.DASH_TIME, 0.0, 1.0)
+	var total: float = _dash_time()
+	var p: float = clampf(t / total, 0.0, 1.0)
 	return T.DASH_TIME * p * (T.DASH_SPEED + (T.DASH_END_SPEED - T.DASH_SPEED) * 0.5 * p)
 
 func evade(move: Vector3) -> void:
@@ -576,9 +615,10 @@ func evade(move: Vector3) -> void:
 	if not can_dash():
 		return
 	started = true
-	dash = T.DASH_TIME
+	var dash_total: float = _dash_time()
+	dash = dash_total
 	dash_age = 0.0
-	dash_cd = T.DASH_CD
+	dash_cd = _dash_cooldown()
 	dash_dir = aim if move.is_zero_approx() else move
 	_move_velocity = Vector3.ZERO
 	_dash_carry = Vector3.ZERO
@@ -588,8 +628,8 @@ func evade(move: Vector3) -> void:
 		lab.on_dash(self)
 	var end := ground
 	for i in 10:
-		end = Land.slide(end, end + dash_dir * _dash_travel(T.DASH_TIME) / 10.0, height).limit_length(T.ARENA - 0.75)
-	fx.dash(Land.surface(ground) + Vector3.UP * height, dash_dir, ground.distance_to(end))
+		end = Land.slide(end, end + dash_dir * _dash_travel(dash_total) / 10.0, height).limit_length(T.ARENA - 0.75)
+	fx.dash(Land.surface(ground) + Vector3.UP * height, dash_dir, ground.distance_to(end), dash_total)
 	_net_effect(7, Land.surface(ground) + Vector3.UP * height, dash_dir, ground.distance_to(end))
 	audio.play("dash")
 
@@ -602,14 +642,18 @@ func _physics_process(dt: float) -> void:
 		net.tick(dt)
 		return
 	if online_menu and online_menu.opened:
+		held_attack = false
 		return
 	if lab != null and String(lab.menu) != "":
+		held_attack = false
 		_queued_aim = Vector3.ZERO
 		_queued_power = false
 		return
 	if suspended or not combat:
+		held_attack = false
 		return
 	if not in_fight() or hp <= 0:
+		held_attack = false
 		advance_run(dt)
 		fx.step(dt)
 		hero.fade_trail(dt)
@@ -629,6 +673,8 @@ func _physics_process(dt: float) -> void:
 	rig.follow(ground, dt)
 	if combat.swing < 0 and not _test:
 		aim = rig.direction(ground, get_viewport().get_mouse_position(), aim)
+	if lab != null:
+		_hold_attack()
 	var travel := _move_velocity + _dash_carry
 	if dash > 0.0:
 		travel = dash_dir * _dash_speed_at(dash_age)
@@ -654,24 +700,45 @@ func _step_actor(dt: float, move: Vector3) -> bool:
 	impact = maxf(0, impact - dt)
 	spin = maxf(0, spin - dt)
 	dash_cd = maxf(0, dash_cd - dt)
+	if lab != null and dash_cd < 0.000001:
+		dash_cd = 0.0
+	rush_guard = maxf(0.0, rush_guard - dt)
+	if rush_guard < 0.000001:
+		rush_guard = 0.0
 	jump_cd = maxf(0, jump_cd - dt)
 	var dash_step := minf(dash, dt)
 	var dash_elapsed := dash_age
-	var guarded := dash_step > 0.0 and dash_elapsed < T.DASH_GUARD
+	var guarded: bool = false
+	if dash_step > 0.0:
+		guarded = true if lab != null else dash_elapsed < T.DASH_GUARD
+	if rush_guard > 0.0:
+		guarded = true
 	dash_age += dash_step
 	dash -= dash_step
 	if dash < 0.00001:
 		dash = 0.0
 	if dash_step > 0.0:
 		var before := ground
-		_move_hero(dash_dir * dash_step * _dash_speed_at(dash_elapsed + dash_step * 0.5))
+		if lab == null:
+			_move_hero(dash_dir * dash_step * _dash_speed_at(dash_elapsed + dash_step * 0.5))
+		else:
+			var displacement: Vector3 = dash_dir * dash_step * _dash_speed_at(dash_elapsed + dash_step * 0.5)
+			var steps: int = maxi(1, ceili(displacement.length() / DASH_MAX_STEP))
+			var part: Vector3 = displacement / float(steps)
+			for i in steps:
+				_move_hero(part)
+		_track_dojo_move(before, ground, true)
 		# Stop hugging a wall instead of spending the rest of the dash pinned to it.
 		if dash > 0.0 and ground.distance_to(before) < 0.3 * dash_step * _dash_speed_at(dash_elapsed):
 			dash = 0.0
 		if dash <= 0.0:
 			_dash_carry = dash_dir * T.DASH_CARRY_SPEED
+			if _is_rush():
+				rush_guard = RUSH_GUARD_TIME
 	if dt > dash_step:
+		var walk_from := ground
 		_walk(dt - dash_step, move)
+		_track_dojo_move(walk_from, ground, false)
 	if jumping:
 		vertical -= T.GRAVITY * dt
 		height = maxf(0.0, height + vertical * dt)
@@ -680,11 +747,41 @@ func _step_actor(dt: float, move: Vector3) -> bool:
 			if diving:
 				combat.circle(ground, true)
 				diving = false
+				if _is_rush():
+					rush_guard = RUSH_GUARD_TIME
 	combat.step(dt, ground)
 	if not _queued_aim.is_zero_approx() and combat.cooldown <= 0.0 and not jumping:
 		combat.strike(ground, _queued_aim, _queued_power)
 		_queued_aim = Vector3.ZERO
-	return height < 0.55 and not guarded and not diving and impact <= 0
+	return height < 0.55 and not guarded and rush_guard <= 0.0 and not diving and impact <= 0
+
+func _is_rush() -> bool:
+	return lab != null and int(lab.spec) == Rules.SPEC_RUSH
+
+func _track_dojo_move(origin: Vector3, destination: Vector3, is_dash: bool) -> void:
+	if lab == null:
+		return
+	var battle: Variant = lab.battle
+	if battle != null and battle.has_method("track_move"):
+		battle.track_move(lab, origin, destination, is_dash)
+
+func _hold_attack() -> void:
+	if not held_attack or lab == null:
+		return
+	if suspended or hp <= 0 or not in_fight():
+		held_attack = false
+		return
+	if jumping or combat == null:
+		return
+	if combat.cooldown > 0.0 or combat.swing >= 0.0:
+		return
+	var cursor: Vector2 = get_viewport().get_mouse_position()
+	aim = rig.direction(ground, cursor, aim)
+	if int(lab.spec) == 3 and not rig.rotating:
+		var point: Vector3 = Land.cursor(rig.global_position, rig.project_ray_normal(cursor))
+		point.y = 0.0
+		lab.aim_point = point
+	attack(false)
 
 func _apply_damage(damage: int) -> void:
 	if damage > 0 and lab != null and bool(lab.invincible):
@@ -693,8 +790,10 @@ func _apply_damage(damage: int) -> void:
 		hp = maxi(0, hp - damage)
 		pain = 0.28
 		audio.play("pain")
-		if hp == 0 and not is_guest_actor:
-			rig.orbit(false)
+		if hp == 0:
+			held_attack = false
+			if not is_guest_actor:
+				rig.orbit(false)
 
 func _walk(dt: float, move: Vector3) -> void:
 	var target := move * T.SPEED
@@ -746,4 +845,4 @@ func _show_hero(dt: float, moving: bool, move := Vector3.ZERO) -> void:
 			hero.reach_scale = float(combat.blade_radius()) / T.SWING_RADIUS
 		else:
 			hero.reach_scale = combat.reach_scale
-	hero.pose(dt, moving, jumping, 1.0 if impact > 0 else combat.swing, combat.charged if combat.swing >= 0 else empowered, diving or impact > 0, combat.swing if combat.spinning else -1.0, dash > 0, move.rotated(Vector3.UP, -hero.rotation.y))
+	hero.pose(dt, moving, jumping, 1.0 if impact > 0 else combat.swing, combat.charged if combat.swing >= 0 else empowered, diving or impact > 0, combat.swing if combat.spinning else -1.0, dash > 0, move.rotated(Vector3.UP, -hero.rotation.y), _dash_time())

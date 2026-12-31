@@ -1,6 +1,7 @@
 extends SceneTree
 
 const Dojo := preload("res://scripts/dojo.gd")
+const Rules := preload("res://scripts/dojo_rules.gd")
 
 
 class FakeProfile:
@@ -23,6 +24,10 @@ class FakeHorde:
 	var heavy := PackedByteArray()
 	var health := PackedInt32Array()
 	var elite_hp_override: int = 0
+	var dojo_contacts := false
+	var slow_centers := PackedVector3Array()
+	var slow_fraction := 0.0
+	var slow_radius := 0.0
 	var placed: Array[Vector3] = []
 	var refreshed: bool = false
 
@@ -108,7 +113,7 @@ func run() -> void:
 
 func _test_initial_and_spec_rotation() -> void:
 	var lab = Dojo.new()
-	check(int(lab.spec) == -1 and int(lab.level) == 2 and int(lab.ranks.size()) == 8
+	check(int(lab.spec) == -1 and int(lab.level) == 2 and int(lab.ranks.size()) == Rules.SKILL_COUNT
 		and bool(lab.invincible) and String(lab.menu) == "spec" and lab.offers.is_empty(),
 		"initial dojo state")
 	var previous_missing: int = -1
@@ -154,7 +159,7 @@ func _test_picks_and_skills() -> void:
 	var foreign_schools: Dictionary = {}
 	var all_own_or_foreign: bool = true
 	for id in values:
-		var school: int = id / 2
+		var school: int = int(Rules.SKILL_OWNER[id])
 		if school == chosen:
 			own += 1
 		else:
@@ -174,7 +179,7 @@ func _test_picks_and_skills() -> void:
 		for id in roll_values:
 			if int(lab.ranks[id]) > 0:
 				has_upgrade = true
-			var school: int = id / 2
+			var school: int = int(Rules.SKILL_OWNER[id])
 			if school == chosen:
 				roll_own += 1
 			else:
@@ -184,7 +189,7 @@ func _test_picks_and_skills() -> void:
 			break
 	check(kept, "rolls below five slots keep shape and include an upgrade when possible")
 	var free_id: int = -1
-	for id in 8:
+	for id in Rules.SKILL_COUNT:
 		if int(lab.ranks[id]) <= 0 and not (id in lab.offers):
 			free_id = id
 			break
@@ -218,7 +223,7 @@ func _test_open_skill_variety() -> void:
 			seen[id] = true
 			if int(lab.ranks[id]) > 0:
 				has_upgrade = true
-			var school: int = id / 2
+			var school: int = int(Rules.SKILL_OWNER[id])
 			if school == 0:
 				own_count += 1
 			else:
@@ -236,7 +241,7 @@ func _test_open_skill_variety() -> void:
 	check(second_own_seen, "second own skill appears with a learned own skill")
 	check(foreign_upgrade_seen, "learned foreign upgrades are offered")
 	check(upgrade_every_roll, "open rolls include an upgrade when possible")
-	check(seen.size() == 8, "open rolls allow all eight skills")
+	check(seen.size() == Rules.SKILL_COUNT, "open rolls allow all twelve skills")
 
 
 func _test_full_and_cap() -> void:
@@ -248,14 +253,17 @@ func _test_full_and_cap() -> void:
 	check(int(lab.used()) == 5, "five learned skills fill the build")
 	var values: Array[int] = lab.offers
 	var all_learned: bool = true
-	var has_own: bool = false
+	var own_count: int = 0
+	var foreign_count: int = 0
 	for id in values:
 		if int(lab.ranks[id]) <= 0:
 			all_learned = false
-		if int(id) / 2 == 0:
-			has_own = true
+		if int(Rules.SKILL_OWNER[id]) == 0:
+			own_count += 1
+		else:
+			foreign_count += 1
 	check(_unique_three(values) and all_learned, "full build offers only learned upgrades")
-	check(has_own, "full build prefers own school when learned")
+	check(own_count == 1 and foreign_count == 2, "full build offers one own and two foreign upgrades")
 	var before_level: int = int(lab.level)
 	var before_rank: int = int(lab.ranks[1])
 	check(not lab.take(1), "full build rejects an unlearned skill")
@@ -293,7 +301,7 @@ func _test_full_foreign() -> void:
 		if not _unique_three(values):
 			ok = false
 		for id in values:
-			if int(lab.ranks[id]) <= 0 or int(id) / 2 == 0:
+			if int(lab.ranks[id]) <= 0 or int(Rules.SKILL_OWNER[id]) == 0:
 				ok = false
 	check(ok, "full foreign build offers three unique learned foreign skills")
 
